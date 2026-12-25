@@ -175,7 +175,7 @@ fun WidgetsAndProSettingsScreen(
                 ProCard(
                     isPro = isPro,
                     purchased = purchased,
-                    price = price ?: stringResource(R.string.st_pro_default_price),
+                    price = price,
                     onBuy = { activity?.let(viewModel::buy) },
                     onRestore = viewModel::restore,
                 )
@@ -268,7 +268,7 @@ private fun WidgetSlot(label: String, pinText: String, locked: Boolean, onPin: (
 }
 
 @Composable
-private fun ProCard(isPro: Boolean, purchased: Boolean, price: String, onBuy: () -> Unit, onRestore: () -> Unit) {
+private fun ProCard(isPro: Boolean, purchased: Boolean, price: String?, onBuy: () -> Unit, onRestore: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(SurfaceCard).border(1.dp, Indigo.copy(alpha = 0.5f), RoundedCornerShape(24.dp)).padding(20.dp),
@@ -277,7 +277,7 @@ private fun ProCard(isPro: Boolean, purchased: Boolean, price: String, onBuy: ()
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(if (isPro) R.string.st_pro_active_title else R.string.st_pro_title), style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                Text(stringResource(if (isPro) R.string.st_pro_active_sub else R.string.st_pro_sub, price), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text(if (isPro) stringResource(R.string.st_pro_active_sub) else if (price == null) stringResource(R.string.st_pro_sub_no_price) else stringResource(R.string.st_pro_sub, price), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
             Spacer(Modifier.width(12.dp))
             Box(Modifier.size(48.dp).background(Indigo, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
@@ -314,7 +314,7 @@ private fun ProCard(isPro: Boolean, purchased: Boolean, price: String, onBuy: ()
             ) {
                 Icon(Icons.Outlined.WorkspacePremium, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                AutoSizeText(stringResource(R.string.st_pro_buy, price), MaterialTheme.typography.titleSmall, MaterialTheme.colorScheme.onPrimary, minSize = 11.sp)
+                AutoSizeText(if (price == null) stringResource(R.string.st_pro_buy_no_price) else stringResource(R.string.st_pro_buy, price), MaterialTheme.typography.titleSmall, MaterialTheme.colorScheme.onPrimary, minSize = 11.sp)
             }
         } else if (!purchased) {
             TelemetryBadge(stringResource(R.string.st_pro_debug_active), AmberLight)

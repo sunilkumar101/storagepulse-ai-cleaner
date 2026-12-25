@@ -81,19 +81,13 @@ class SocialCleanerViewModel @Inject constructor(
     }
 
     /**
-     * Pre-selects only what is safe to lose: sent copies, status/sticker cache, and voice notes
-     * older than 90 days. Received videos are never pre-selected.
+     * Pre-selects only viewed WhatsApp statuses, which disappear by themselves anyway. Everything
+     * else can be the user's only copy (also sent media, once the original is deleted).
      */
-    private fun defaultSelection(scans: Map<SocialApp, SocialScan>): Set<String> {
-        val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(90)
-        return scans.values.flatMap { it.files }.filter { f ->
-            when (f.category) {
-                SocialCategory.SENT, SocialCategory.STATUS -> true
-                SocialCategory.VOICE -> f.lastModified < cutoff
-                else -> false
-            }
-        }.map { it.path }.toSet()
-    }
+    private fun defaultSelection(scans: Map<SocialApp, SocialScan>): Set<String> =
+        scans.values.flatMap { it.files }
+            .filter { it.category == SocialCategory.STATUS && it.path.contains("/.Statuses/", ignoreCase = true) }
+            .mapTo(HashSet()) { it.path }
 
     fun setApp(app: SocialApp) = _state.update { it.copy(app = app) }
     fun setFilter(f: AgeFilter) = _state.update { it.copy(filter = f) }

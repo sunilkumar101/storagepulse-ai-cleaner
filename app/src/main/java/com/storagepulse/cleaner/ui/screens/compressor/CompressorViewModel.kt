@@ -105,9 +105,11 @@ class CompressorViewModel @Inject constructor(
         val initial = when {
             file != null && file.isFile -> listOfNotNull(videos.videoAt(file.path))
             file != null && file.isDirectory -> videos.videosIn(file.path).take(MAX_QUEUE)
-            else -> videos.largeVideos().take(DEFAULT_QUEUE)
+            else -> videos.largeVideos().ifEmpty { videos.largeVideos(CANDIDATE_BYTES) }.take(DEFAULT_QUEUE)
         }
-        val candidates = videos.largeVideos(20_000_000L)
+        val candidates = videos.largeVideos(CANDIDATE_BYTES)
+        // Leftovers of a batch that was killed while encoding.
+        if (_state.value.batch == BatchState.Idle) engine.deleteLeftovers((initial + candidates).mapNotNull { File(it.path).parentFile }.toSet())
         _state.update { it.copy(loading = false, queue = initial.map { v -> QueueItem(v) }, candidates = candidates) }
         initial.forEach { v ->
             val d = videos.details(v)
@@ -115,6 +117,9 @@ class CompressorViewModel @Inject constructor(
         }
         refreshPreview()
     }
+
+    /** Back from Settings: All Files Access may be on now. */
+    fun recheckAccess() = _state.update { it.copy(needsFullAccess = !StorageAccess.hasAllFilesAccess(context)) }
 
     fun setTier(tier: CompressionTier) {
         if (_state.value.tier == tier) return
@@ -220,6 +225,7 @@ class CompressorViewModel @Inject constructor(
 
     private companion object {
         const val DEFAULT_QUEUE = 4
+        const val CANDIDATE_BYTES = 20_000_000L
         const val MAX_QUEUE = 20
     }
 }

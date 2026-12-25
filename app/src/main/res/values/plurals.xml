@@ -5,8 +5,8 @@
         <item quantity="other">%1$d duplicate copies (the original is kept)</item>
     </plurals>
     <plurals name="tm_explain_sent">
-        <item quantity="one">%1$d WhatsApp sent copy (the original stays in your gallery)</item>
-        <item quantity="other">%1$d WhatsApp sent copies (originals stay in your gallery)</item>
+        <item quantity="one">%1$d WhatsApp sent copy (may be the only copy if you deleted the original)</item>
+        <item quantity="other">%1$d WhatsApp sent copies (may be the only copies if you deleted the originals)</item>
     </plurals>
     <plurals name="tm_explain_apk">
         <item quantity="one">%1$d APK installer</item>
@@ -29,8 +29,8 @@
         <item quantity="other">%1$d skipped because they were no longer identical copies.</item>
     </plurals>
     <plurals name="purge_body">
-        <item quantity="one">%1$s file from this folder will be moved to the 30-Day Safe Trash:</item>
-        <item quantity="other">%1$s files from this folder will be moved to the 30-Day Safe Trash:</item>
+        <item quantity="one">%1$s file from this folder will be moved to Safe Trash:</item>
+        <item quantity="other">%1$s files from this folder will be moved to Safe Trash:</item>
     </plurals>
     <plurals name="ai_flagged">
         <item quantity="one">%1$s redundant file flagged across %2$d clusters</item>
@@ -45,12 +45,12 @@
         <item quantity="other">Moved %1$s files (%2$s) to Safe Trash.</item>
     </plurals>
     <plurals name="ai_selected_summary">
-        <item quantity="one">Selected: %1$s item · +%2$s free</item>
-        <item quantity="other">Selected: %1$s items · +%2$s free</item>
+        <item quantity="one">Selected: %1$s item · %2$s</item>
+        <item quantity="other">Selected: %1$s items · %2$s</item>
     </plurals>
     <plurals name="ai_confirm_body">
-        <item quantity="one">%1$s file will be moved to the 30-Day Safe Trash. The protected keeper of every group stays. You can undo right away or restore any time within 30 days.</item>
-        <item quantity="other">%1$s files will be moved to the 30-Day Safe Trash. The protected keeper of every group stays. You can undo right away or restore any time within 30 days.</item>
+        <item quantity="one">%1$s file will be moved to Safe Trash. One photo of every group stays. You can undo right away or restore from Safe Trash until they expire.</item>
+        <item quantity="other">%1$s files will be moved to Safe Trash. One photo of every group stays. You can undo right away or restore from Safe Trash until they expire.</item>
     </plurals>
     <plurals name="cx_items">
         <item quantity="one">%1$d item</item>
@@ -61,8 +61,8 @@
         <item quantity="other">Moved %1$s files (%2$s) to Safe Trash.</item>
     </plurals>
     <plurals name="so_confirm_body">
-        <item quantity="one">%1$s file will be moved to the 30-Day Safe Trash. The chat app will show it as no longer available; you can restore it for 30 days.</item>
-        <item quantity="other">%1$s files will be moved to the 30-Day Safe Trash. The chat app will show them as no longer available; you can restore them for 30 days.</item>
+        <item quantity="one">%1$s file will be moved to Safe Trash. The chat app will show it as no longer available. You can restore it until it expires.</item>
+        <item quantity="other">%1$s files will be moved to Safe Trash. The chat app will show them as no longer available. You can restore them until they expire.</item>
     </plurals>
     <plurals name="so_items">
         <item quantity="one">%1$s item</item>
@@ -73,8 +73,8 @@
         <item quantity="other">Remove location from %1$d photos?</item>
     </plurals>
     <plurals name="ga_gps_done">
-        <item quantity="one">Location removed from %1$d photo. %2$d skipped (not JPEG).</item>
-        <item quantity="other">Location removed from %1$d photos. %2$d skipped (not JPEG).</item>
+        <item quantity="one">Location removed from %1$d photo. %2$d skipped (no location, or not JPEG).</item>
+        <item quantity="other">Location removed from %1$d photos. %2$d skipped (no location, or not JPEG).</item>
     </plurals>
     <plurals name="vault_photos">
         <item quantity="one">%1$d hidden photo</item>
@@ -101,16 +101,16 @@
         <item quantity="other">%1$d APPS · %2$s</item>
     </plurals>
     <plurals name="tl_never_opened">
-        <item quantity="one">Not opened since install (%1$d day)</item>
-        <item quantity="other">Not opened since install (%1$d days)</item>
+        <item quantity="one">No use recorded · installed %1$d day ago</item>
+        <item quantity="other">No use recorded · installed %1$d days ago</item>
     </plurals>
     <plurals name="tl_installers_body">
         <item quantity="one">%1$d .apk / .xapk package in Download/ and Telegram/</item>
         <item quantity="other">%1$d .apk / .xapk packages in Download/ and Telegram/</item>
     </plurals>
     <plurals name="tl_installers_cta">
-        <item quantity="one">Move %1$d APK to Safe Trash (free %2$s)</item>
-        <item quantity="other">Move %1$d APKs to Safe Trash (free %2$s)</item>
+        <item quantity="one">Move %1$d APK to Safe Trash (%2$s)</item>
+        <item quantity="other">Move %1$d APKs to Safe Trash (%2$s)</item>
     </plurals>
     <plurals name="tl_trash_next">
         <item quantity="one">%1$d DAY LEFT</item>
@@ -175,5 +175,13 @@
     <plurals name="ga_items">
         <item quantity="one">%1$s item</item>
         <item quantity="other">%1$s items</item>
+    </plurals>
+    <plurals name="rv_show">
+        <item quantity="one">Show %1$s file</item>
+        <item quantity="other">Show %1$s files</item>
+    </plurals>
+    <plurals name="lf_count">
+        <item quantity="one">%1$s file</item>
+        <item quantity="other">%1$s files</item>
     </plurals>
 </resources>

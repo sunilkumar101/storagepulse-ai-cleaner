@@ -2,8 +2,10 @@ package com.storagepulse.cleaner.ui.screens.treemap
 
 import androidx.compose.ui.graphics.Color
 import com.storagepulse.cleaner.data.storage.FileClassifier
+import com.storagepulse.cleaner.data.storage.model.NodeKind
 import com.storagepulse.cleaner.data.storage.model.StorageCategory
 import com.storagepulse.cleaner.data.storage.model.StorageNode
+import com.storagepulse.cleaner.ui.theme.EmeraldLight
 import com.storagepulse.cleaner.ui.theme.Indigo
 
 /** One drawable block: a real node, or the merged "smaller items" remainder. */
@@ -49,6 +51,13 @@ val OtherColor = Color(0xFF64748B)
 
 /** Category color for a folder/file, from its path (folders) or extension (files). */
 fun colorFor(node: StorageNode): Color {
+    when (node.kind) {
+        NodeKind.APPS, NodeKind.APP, NodeKind.APP_PART -> return Color(StorageCategory.APPS.colorArgb)
+        NodeKind.SYSTEM, NodeKind.APPS_LOCKED -> return OtherColor
+        NodeKind.SD_CARD -> return Color(StorageCategory.PHOTOS.colorArgb)
+        NodeKind.TRASH -> return EmeraldLight
+        else -> Unit
+    }
     val lower = node.path.lowercase() + if (node.isDirectory) "/" else ""
     val category = when {
         FileClassifier.isSocial(lower) -> StorageCategory.SOCIAL

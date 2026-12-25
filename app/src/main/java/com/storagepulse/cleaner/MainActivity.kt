@@ -54,6 +54,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         DeepLinks.offer(intent.getStringExtra(EXTRA_ROUTE))
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A purchase can finish while the app is away (pending payment, another phone, a refund).
+        pro.refreshQuietly()
+    }
+
     override fun onStop() {
         super.onStop()
         // The user may have cleaned something: refresh widget numbers (no scan, cheap).

@@ -8,10 +8,12 @@ import android.os.StatFs
 import android.util.Log
 import android.os.storage.StorageManager
 import android.provider.MediaStore
+import com.storagepulse.cleaner.R
 import com.storagepulse.cleaner.data.storage.model.BurstGroup
 import com.storagepulse.cleaner.data.storage.model.CleanupBreakdown
 import com.storagepulse.cleaner.data.storage.model.ClutterFile
 import com.storagepulse.cleaner.data.storage.model.ClutterKind
+import com.storagepulse.cleaner.data.storage.model.DeviceParts
 import com.storagepulse.cleaner.data.storage.model.DuplicateGroup
 import com.storagepulse.cleaner.data.storage.model.FileRef
 import com.storagepulse.cleaner.data.storage.model.Heavyweights
@@ -64,6 +66,7 @@ import javax.inject.Singleton
 @Singleton
 class StorageScannerRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val appFootprints: AppFootprintSource,
 ) {
     private val io = Dispatchers.IO.limitedParallelism(16)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -71,28 +74,36 @@ class StorageScannerRepository @Inject constructor(
     private val _state = MutableStateFlow<ScanState>(ScanState.Idle)
     val state: StateFlow<ScanState> = _state.asStateFlow()
 
+    init {
+        scope.launch { FileEvents.removed.collect { applyRemoval(it.files, it.toTrash) } }
+    }
+
     private var scanJob: Job? = null
+    @Volatile private var filesLeft = false
 
     /** Total / free bytes for internal shared storage. No permission needed. */
     fun volumeStats(): VolumeStats {
         val uuid: UUID = StorageManager.UUID_DEFAULT
+        val disk = StatFs(Environment.getDataDirectory().path)
         return try {
             val stats = context.getSystemService(StorageStatsManager::class.java)
-            VolumeStats(totalBytes = stats.getTotalBytes(uuid), freeBytes = stats.getFreeBytes(uuid))
+            val free = stats.getFreeBytes(uuid)
+            VolumeStats(totalBytes = stats.getTotalBytes(uuid), freeBytes = free, emptyBytes = minOf(free, disk.availableBytes))
         } catch (e: Exception) {
-            val statFs = StatFs(Environment.getDataDirectory().path)
-            VolumeStats(totalBytes = statFs.totalBytes, freeBytes = statFs.availableBytes)
+            VolumeStats(totalBytes = disk.totalBytes, freeBytes = disk.availableBytes)
         }
     }
 
-    /** Starts a scan unless one is running (or already done, when [force] is false). */
     fun startScan(force: Boolean = false) {
         if (scanJob?.isActive == true) return
         if (!force && _state.value is ScanState.Done) return
         scanJob = scope.launch {
             _state.value = ScanState.Scanning(0, 0)
             _state.value = try {
-                val snapshot = scan()
+                filesLeft = false
+                var snapshot = scan()
+                // Files were moved away while the scan was reading: read again for exact numbers.
+                if (filesLeft) snapshot = scan()
                 Log.i(TAG, "Scan ${snapshot.mode}: ${snapshot.scannedFiles} files in ${snapshot.durationMs} ms")
                 ScanState.Done(snapshot)
             } catch (e: CancellationException) {
@@ -108,12 +119,20 @@ class StorageScannerRepository @Inject constructor(
      * so every screen reflects it instantly without a full rescan.
      * [removed] = path → size of each file that is gone.
      */
-    fun applyRemoval(removed: Map<String, Long>) {
+    @Synchronized
+    private fun applyRemoval(removed: Map<String, Long>, toTrash: Boolean) {
         if (removed.isEmpty()) return
-        val current = (_state.value as? ScanState.Done)?.snapshot ?: return
+        val current = (_state.value as? ScanState.Done)?.snapshot
+        if (current == null) {
+            filesLeft = true
+            return
+        }
 
         val categoryBytes = current.categoryBytes.toMutableMap()
+        val internalPrefix = Environment.getExternalStorageDirectory().path + "/"
         for ((path, size) in removed) {
+            // The categories describe internal storage only.
+            if (!path.startsWith(internalPrefix)) continue
             val lower = path.lowercase()
             val category = FileClassifier.classify(lower, FileClassifier.extensionOf(path))
             if (category != StorageCategory.SYSTEM) {
@@ -136,11 +155,23 @@ class StorageScannerRepository @Inject constructor(
                 ?.takeIf { it.files.size >= 3 },
         )
 
+        val parts = current.parts?.let { p ->
+            val (inside, onCards) = removed.entries.partition { it.key.startsWith(internalPrefix) }
+            p.copy(
+                internal = StorageTree.withoutFiles(p.internal, removed),
+                sdCards = p.sdCards.map { StorageTree.withoutFiles(it, removed) },
+                internalTrashBytes = p.internalTrashBytes + if (toTrash) inside.sumOf { it.value } else 0L,
+                cardTrashBytes = p.cardTrashBytes + if (toTrash) onCards.sumOf { it.value } else 0L,
+                trashFiles = p.trashFiles + if (toTrash) removed.size else 0,
+            )
+        }
+
         _state.value = ScanState.Done(
             current.copy(
                 volume = volume,
                 categoryBytes = categoryBytes,
-                root = current.root?.let { StorageTree.withoutFiles(it, removed) },
+                root = parts?.let { DeviceTree.compose(volume, it, treeLabels()) },
+                parts = parts,
                 clutter = clutter,
                 cleanup = CleanupBreakdown.from(clutter),
                 duplicateGroups = groups,
@@ -153,6 +184,7 @@ class StorageScannerRepository @Inject constructor(
      * Drops files that looked like duplicates in the fast scan but failed the byte-by-byte
      * check, so they are never offered for cleaning again (until the next full scan).
      */
+    @Synchronized
     fun forgetFalseDuplicates(paths: Set<String>) {
         if (paths.isEmpty()) return
         val current = (_state.value as? ScanState.Done)?.snapshot ?: return
@@ -178,12 +210,26 @@ class StorageScannerRepository @Inject constructor(
         }
 
         val mode: ScanMode
-        var root: StorageNode? = null
+        var parts: DeviceParts? = null
         when {
             StorageAccess.hasAllFilesAccess(context) -> {
                 mode = ScanMode.FULL_DISK
                 val top = Environment.getExternalStorageDirectory()
-                root = withContext(io) { walk(top.toPath(), collector) }
+                parts = withContext(io) {
+                    val internal = walk(top.toPath(), collector, countCategories = true)
+                    val cards = removableRoots()
+                    val cardTrees = cards.map { walk(it.toPath(), collector, countCategories = false) }
+                    val internalTrash = trashIn(top)
+                    val cardTrash = cards.map { trashIn(it) }
+                    DeviceParts(
+                        internal = internal,
+                        sdCards = cardTrees,
+                        apps = appFootprints.read()?.let { DeviceTree.withoutVisibleFolders(it, internal) },
+                        internalTrashBytes = internalTrash.second,
+                        cardTrashBytes = cardTrash.sumOf { it.second },
+                        trashFiles = internalTrash.first + cardTrash.sumOf { it.first },
+                    )
+                }
             }
             StorageAccess.hasMediaAccess(context) -> {
                 mode = ScanMode.MEDIA_ONLY
@@ -208,7 +254,7 @@ class StorageScannerRepository @Inject constructor(
         }
 
         val walked = StorageCategory.entries.associateWith { collector.categoryBytes[it.ordinal].get() }
-        val apps = walked.getValue(StorageCategory.APPS) + installedAppCodeBytes()
+        val apps = walked.getValue(StorageCategory.APPS) + (parts?.apps?.totalBytes ?: installedAppCodeBytes())
         val known = walked.getValue(StorageCategory.VIDEOS) +
             walked.getValue(StorageCategory.PHOTOS) +
             walked.getValue(StorageCategory.SOCIAL) + apps
@@ -224,7 +270,8 @@ class StorageScannerRepository @Inject constructor(
                 StorageCategory.APPS to apps,
                 StorageCategory.SYSTEM to system,
             ),
-            root = root,
+            root = parts?.let { DeviceTree.compose(volume, it, treeLabels()) },
+            parts = parts,
             cleanup = CleanupBreakdown.from(clutter),
             clutter = clutter,
             duplicateGroups = duplicateGroups,
@@ -244,7 +291,7 @@ class StorageScannerRepository @Inject constructor(
     // ---------------------------------------------------------------- full-disk walk
 
     /** Walks one folder; sub-folders are walked in parallel on [io]. Never follows symlinks. */
-    private suspend fun walk(dir: Path, collector: Collector): StorageNode = coroutineScope {
+    private suspend fun walk(dir: Path, collector: Collector, countCategories: Boolean): StorageNode = coroutineScope {
         val subDirs = ArrayList<Path>()
         val fileNodes = ArrayList<StorageNode>()
         var ownBytes = 0L
@@ -266,7 +313,7 @@ class StorageScannerRepository @Inject constructor(
                         val modified = attrs.lastModifiedTime().toMillis()
                         val path = entry.toString()
                         val name = entry.fileName.toString()
-                        val category = collector.onFile(path, name, size, modified)
+                        val category = collector.onFile(path, name, size, modified, countCategories)
                         ownBytes += size
                         ownFiles++
                         if (modified > newest) newest = modified
@@ -280,7 +327,7 @@ class StorageScannerRepository @Inject constructor(
             // Access denied (e.g. Android/data on 11+) or folder vanished: count what we have.
         }
 
-        val childDirs = subDirs.map { async(io) { walk(it, collector) } }.awaitAll()
+        val childDirs = subDirs.map { async(io) { walk(it, collector, countCategories) } }.awaitAll()
         val children = (childDirs + fileNodes).sortedByDescending { it.sizeBytes }
         StorageNode(
             name = dir.fileName?.toString() ?: dir.toString(),
@@ -296,6 +343,37 @@ class StorageScannerRepository @Inject constructor(
 
     private fun isExcluded(dir: Path): Boolean =
         dir.fileName?.toString() == SafeTrashRepository.TRASH_DIR_NAME
+
+    /** Mounted SD cards and USB drives. The app's own folder on each volume leads to its root. */
+    private fun removableRoots(): List<File> {
+        val internal = Environment.getExternalStorageDirectory().path
+        return context.getExternalFilesDirs(null).filterNotNull()
+            .filter { Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED }
+            .map { File(it.path.substringBefore("/Android/")) }
+            .filter { it.path != internal && it.isDirectory }
+            .distinctBy { it.path }
+    }
+
+    /** Files waiting in Safe Trash on one volume: count to bytes. */
+    private fun trashIn(volumeRoot: File): Pair<Int, Long> {
+        val files = File(volumeRoot, SafeTrashRepository.TRASH_DIR_NAME).listFiles().orEmpty()
+            .filter { it.isFile && it.name != ".nomedia" }
+        return files.size to files.sumOf { it.length() }
+    }
+
+    private fun treeLabels() = DeviceTree.Labels(
+        device = context.getString(R.string.tm_root_name),
+        internal = context.getString(R.string.tm_internal),
+        sdCard = context.getString(R.string.tm_sd_card),
+        apps = context.getString(R.string.tm_apps),
+        otherApps = context.getString(R.string.tm_other_apps),
+        appCode = context.getString(R.string.tm_app_code),
+        appData = context.getString(R.string.tm_app_data),
+        appCache = context.getString(R.string.tm_app_cache),
+        system = context.getString(R.string.tm_system),
+        appsAndSystem = context.getString(R.string.tm_apps_and_system),
+        trash = context.getString(R.string.tm_trash),
+    )
 
     // ---------------------------------------------------------------- scoped mode
 
@@ -346,7 +424,8 @@ class StorageScannerRepository @Inject constructor(
             async(io) {
                 paths.toList()
                     .mapNotNull { p -> fingerprint(p, size)?.let { it to p } }
-                    .groupBy({ it.first }, { it.second })
+                    // A copy on another storage may be the user's backup: compare within one volume only.
+                    .groupBy({ it.first to volumeOf(it.second) }, { it.second })
                     .values
                     .filter { it.size >= 2 }
                     .map { same -> DuplicateGroup(size, same.sortedWith(keeperOrder)) }
@@ -370,6 +449,9 @@ class StorageScannerRepository @Inject constructor(
         { p -> File(p).lastModified().takeIf { it > 0 } ?: Long.MAX_VALUE },
         { p -> p.length },
     )
+
+    private fun volumeOf(path: String): String =
+        path.split('/').take(if (path.startsWith("/storage/emulated/")) 4 else 3).joinToString("/")
 
     private fun fingerprint(path: String, size: Long): String? = try {
         RandomAccessFile(path, "r").use { raf ->
@@ -434,11 +516,17 @@ class StorageScannerRepository @Inject constructor(
         /** camera folder → photos, for burst detection. */
         val cameraPhotos = ConcurrentHashMap<String, ConcurrentLinkedQueue<FileRef>>()
 
-        fun onFile(path: String, name: String, size: Long, modified: Long): StorageCategory {
+        fun onFile(
+            path: String,
+            name: String,
+            size: Long,
+            modified: Long,
+            onInternal: Boolean = true,
+        ): StorageCategory {
             val lower = path.lowercase()
             val ext = FileClassifier.extensionOf(name)
             val category = FileClassifier.classify(lower, ext)
-            categoryBytes[category.ordinal].addAndGet(size)
+            if (onInternal) categoryBytes[category.ordinal].addAndGet(size)
             files.incrementAndGet()
             bytes.addAndGet(size)
 
@@ -455,7 +543,8 @@ class StorageScannerRepository @Inject constructor(
                 FileClassifier.isThumbnail(lower) -> {
                     thumbList.add(FileRef(path, name, size, modified))
                 }
-                FileClassifier.isWhatsAppSent(lower) -> {
+                // On an SD card this is most likely a backup the user made: leave it alone.
+                onInternal && FileClassifier.isWhatsAppSent(lower) -> {
                     sentList.add(FileRef(path, name, size, modified))
                 }
                 FileClassifier.isApk(ext) -> {

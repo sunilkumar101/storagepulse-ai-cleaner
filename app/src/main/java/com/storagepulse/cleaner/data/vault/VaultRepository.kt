@@ -6,11 +6,14 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.webkit.MimeTypeMap
 import com.storagepulse.cleaner.data.storage.FileClassifier
+import com.storagepulse.cleaner.data.storage.FileEvents
 import com.storagepulse.cleaner.data.storage.StorageScannerRepository
 import com.storagepulse.cleaner.data.storage.scanAndWait
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -54,17 +57,19 @@ class VaultRepository @Inject constructor(
 
     val isHardwareBacked: Boolean by lazy { VaultCrypto.isHardwareBacked() }
 
-    suspend fun lock(paths: List<String>): VaultLockResult = withContext(Dispatchers.IO) {
+    suspend fun lock(paths: List<String>): VaultLockResult = withContext(NonCancellable + Dispatchers.IO) {
         var failed = 0
-        val locked = HashSet<String>()
+        val locked = LinkedHashMap<String, Long>()
         for (path in paths) {
-            if (lockOne(File(path))) locked += path else failed++
+            val src = File(path)
+            val size = src.length()
+            if (lockOne(src)) locked[path] = size else failed++
         }
         if (locked.isNotEmpty()) {
-            scanner.applyRemoval(locked.associateWith { 0L })
-            scanAndWait(context, locked)
+            FileEvents.reportRemoved(locked, toTrash = false)
+            scanAndWait(context, locked.keys)
         }
-        VaultLockResult(locked.size, failed, locked)
+        VaultLockResult(locked.size, failed, locked.keys)
     }
 
     private suspend fun lockOne(src: File): Boolean {
@@ -77,7 +82,12 @@ class VaultRepository @Inject constructor(
             // Encrypt while hashing the plaintext.
             val md = MessageDigest.getInstance("SHA-256")
             DigestInputStream(src.inputStream().buffered(), md).use { input ->
-                enc.outputStream().buffered().use { out -> VaultCrypto.encrypt(input, out) }
+                java.io.FileOutputStream(enc).use { file ->
+                    val out = file.buffered()
+                    VaultCrypto.encrypt(input, out)
+                    out.flush()
+                    file.fd.sync() // on disk before the original goes, also if the phone switches off
+                }
             }
             val sha = md.digest().toHex()
             // Verify by decrypting everything again before touching the original.
@@ -115,26 +125,65 @@ class VaultRepository @Inject constructor(
         }
     }
 
-    /** Decrypts back to the original location (or a free name next to it). */
-    suspend fun restore(id: Long): File? = withContext(Dispatchers.IO) {
+    /**
+     * Decrypts back to the original location (or a free name next to it). The vault copy is only
+     * removed after the restored file was read back from storage and its SHA-256 matches, and the
+     * restored file is never deleted once verified. Not cancellable: leaving the screen half-way
+     * must not cost the user the only copy.
+     */
+    suspend fun restore(id: Long): File? = withContext(NonCancellable + Dispatchers.IO) {
         val item = dao.get(id) ?: return@withContext null
-        val original = File(item.originalPath)
-        original.parentFile?.mkdirs()
-        val target = freeName(original)
-        try {
+        val original = File(item.originalPath).let { home ->
+            home.parentFile?.mkdirs()
+            // The SD card it came from may be gone: use a folder that always exists instead.
+            if (home.parentFile?.canWrite() == true) home
+            else File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                "StoragePulse Restored/${item.fileName}",
+            ).also { it.parentFile?.mkdirs() }
+        }
+        val temp = File(original.parentFile, "$RESTORE_PREFIX${UUID.randomUUID()}.tmp")
+        activeRestores += temp.path
+        val target = try {
             File(item.encryptedFile).inputStream().buffered().use { input ->
-                target.outputStream().buffered().use { out -> VaultCrypto.decrypt(input, out) }
+                java.io.FileOutputStream(temp).use { file ->
+                    val out = file.buffered()
+                    VaultCrypto.decrypt(input, out)
+                    out.flush()
+                    file.fd.sync()
+                }
             }
-            target.setLastModified(item.originalModified)
+            val md = MessageDigest.getInstance("SHA-256")
+            DigestInputStream(temp.inputStream().buffered(), md).use { input ->
+                val buf = ByteArray(256 * 1024)
+                while (input.read(buf) >= 0) Unit
+            }
+            if (md.digest().toHex() != item.sha256) throw IllegalStateException("Restored file does not match")
+            freeName(original).also { if (!temp.renameTo(it)) throw IllegalStateException("Could not save the file") }
+        } catch (e: Exception) {
+            temp.delete()
+            return@withContext null // the encrypted copy is untouched
+        } finally {
+            activeRestores -= temp.path
+        }
+        runCatching { target.setLastModified(item.originalModified) }
+        // Verified and saved. From here on nothing may delete the restored file.
+        runCatching {
+            dao.delete(id)
             File(item.encryptedFile).delete()
             item.encryptedThumb?.let { File(it).delete() }
-            dao.delete(id)
-            scanAndWait(context, listOf(target.path))
-            scanner.startScan(force = true)
-            target
-        } catch (e: Exception) {
-            target.delete()
-            null
+        }
+        runCatching { scanAndWait(context, listOf(target.path)) }
+        scanner.startScan(force = true)
+        target
+    }
+
+    private val activeRestores: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Removes readable half-restored files that a killed app left next to the originals. */
+    suspend fun deleteLeftovers() = withContext(Dispatchers.IO) {
+        dao.observeAll().first().mapNotNull { File(it.originalPath).parentFile }.distinct().forEach { folder ->
+            folder.listFiles { f -> f.isFile && f.name.startsWith(RESTORE_PREFIX) && f.path !in activeRestores }?.forEach { it.delete() }
         }
     }
 
@@ -188,5 +237,8 @@ class VaultRepository @Inject constructor(
 
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
 
-    private companion object { const val THUMB = 320 }
+    private companion object {
+        const val THUMB = 320
+        const val RESTORE_PREFIX = ".sp_restore_"
+    }
 }

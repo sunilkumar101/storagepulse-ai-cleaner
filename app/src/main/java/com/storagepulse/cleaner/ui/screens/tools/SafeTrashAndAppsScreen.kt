@@ -119,7 +119,7 @@ fun SafeTrashAndAppsScreen(viewModel: SafeTrashAndAppsViewModel = hiltViewModel(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var confirmEmpty by rememberSaveable { mutableStateOf(false) }
-    var showAllTrash by rememberSaveable { mutableStateOf(false) }
+    var confirmInstallers by rememberSaveable { mutableStateOf(false) }
     var celebrate by rememberSaveable { mutableStateOf<Long?>(null) }
     val adsEnabled by viewModel.adsEnabled.collectAsStateWithLifecycle()
     val activity = androidx.activity.compose.LocalActivity.current
@@ -130,7 +130,8 @@ fun SafeTrashAndAppsScreen(viewModel: SafeTrashAndAppsViewModel = hiltViewModel(
     }
     val text = when (val m = message) {
         is ToolsMessage.Restored -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_msg_restored, m.n, m.n)
-        is ToolsMessage.Emptied -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_msg_emptied, m.n, m.n)
+        is ToolsMessage.Emptied -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_msg_emptied, m.n, m.n) +
+            if (m.failed > 0) " " + stringResource(R.string.tl_msg_unreachable, m.failed) else ""
         is ToolsMessage.Installers -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_msg_installers, m.n, m.n)
         null -> null
     }
@@ -162,7 +163,8 @@ fun SafeTrashAndAppsScreen(viewModel: SafeTrashAndAppsViewModel = hiltViewModel(
                     item { TotalCard(state.unusedBytes + state.installerBytes, totals.bytes) }
                     if (state.tab == ToolsTab.APPS) {
                         if (!state.usageAccess) {
-                            item { UsageAccessCard { context.startActivity(viewModel.usageAccessIntent()) } }
+                            item { UsageAccessCard { runCatching { context.startActivity(viewModel.usageAccessIntent()) }
+                                .onFailure { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)) } } } }
                         } else {
                             item { AppFilters(state, viewModel::setFilter) }
                             item { AppsHeader(state) }
@@ -180,20 +182,19 @@ fun SafeTrashAndAppsScreen(viewModel: SafeTrashAndAppsViewModel = hiltViewModel(
                                 if (i == 2 && adsEnabled) item(key = "native_ad") { NativeAdCard(viewModel.ads, adsEnabled) }
                             }
                         }
-                        item { InstallersCard(state, viewModel::trashInstallers) }
+                        item { InstallersCard(state) { confirmInstallers = true } }
                     } else {
                         item {
-                            TrashSection(
-                                items = if (showAllTrash) trashItems else trashItems.take(8),
+                            TrashSummary(
+                                soonest = trashItems.minOfOrNull { it.item.expiresAt },
                                 total = trashItems.size,
                                 bytes = totals.bytes,
                                 busy = state.busy,
-                                onRestore = viewModel::restore,
                                 onRestoreAll = viewModel::restoreAll,
                                 onEmpty = { confirmEmpty = true },
-                                onShowAll = { showAllTrash = true },
                             )
                         }
+                        items(trashItems, key = { it.item.id }) { row -> TrashItemRow(row, state.busy, viewModel::restore) }
                     }
                 }
             }
@@ -214,6 +215,29 @@ fun SafeTrashAndAppsScreen(viewModel: SafeTrashAndAppsViewModel = hiltViewModel(
                     colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = OnEmeraldLight),
                 ) { Text(stringResource(R.string.tl_celebrate_ok)) }
             },
+        )
+    }
+
+    if (confirmInstallers) {
+        val list = state.installersToMove
+        AlertDialog(
+            onDismissRequest = { confirmInstallers = false },
+            containerColor = SurfaceCard,
+            title = { Text(stringResource(R.string.purge_title, formatBytes(list.sumOf { it.sizeBytes })), color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    list.take(8).forEach { Text(it.name, style = Telemetry.sm, color = TextPrimary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
+                    if (list.size > 8) Text("+ ${list.size - 8}", style = Telemetry.sm, color = TextSecondary)
+                    Text(stringResource(R.string.rv_apk_body), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { confirmInstallers = false; viewModel.trashInstallers() },
+                    colors = ButtonDefaults.buttonColors(containerColor = DestructiveRed, contentColor = OnDestructive),
+                ) { Text(stringResource(R.string.purge_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmInstallers = false }) { Text(stringResource(R.string.purge_cancel), color = TextPrimary) } },
         )
     }
 
@@ -413,7 +437,7 @@ private fun AppCard(app: AppSpace, onClearCache: () -> Unit, onUninstall: () -> 
             ) {
                 Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                AutoSizeText(stringResource(R.string.tl_clear_cache, formatBytes(app.cacheBytes)), MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), TextPrimary, minSize = 9.sp)
+                AutoSizeText(stringResource(R.string.tl_clear_cache), MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), TextPrimary, minSize = 9.sp)
             }
             Button(
                 onClick = onUninstall,
@@ -466,7 +490,7 @@ private fun InstallersCard(state: ToolsUiState, onTrash: () -> Unit) {
         ) {
             Icon(Icons.Outlined.DeleteSweep, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            AutoSizeText(androidx.compose.ui.res.pluralStringResource(R.plurals.tl_installers_cta, list.size, list.size, formatBytes(state.installerBytes)), MaterialTheme.typography.labelLarge, OnDestructive, minSize = 10.sp)
+            AutoSizeText(androidx.compose.ui.res.pluralStringResource(R.plurals.tl_installers_cta, state.installersToMove.size, state.installersToMove.size, formatBytes(state.installersToMove.sumOf { it.sizeBytes })), MaterialTheme.typography.labelLarge, OnDestructive, minSize = 10.sp)
         }
     }
 }
@@ -474,26 +498,23 @@ private fun InstallersCard(state: ToolsUiState, onTrash: () -> Unit) {
 // ------------------------------------------------------------------ trash
 
 @Composable
-private fun TrashSection(
-    items: List<TrashItemEntity>,
+private fun TrashSummary(
+    soonest: Long?,
     total: Int,
     bytes: Long,
     busy: Boolean,
-    onRestore: (Long) -> Unit,
     onRestoreAll: () -> Unit,
     onEmpty: () -> Unit,
-    onShowAll: () -> Unit,
 ) {
-    val now = System.currentTimeMillis()
     Column(Modifier.fillMaxWidth().obsidianCard(radius = 18).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.tl_trash_title), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(androidx.compose.ui.res.pluralStringResource(R.plurals.tl_trash_meta, total, formatBytes(bytes), formatCount(total)), style = Telemetry.sm, color = VideoRose)
             }
-            items.minOfOrNull { it.expiresAt }?.let { soonest ->
+            soonest?.let {
                 Column(horizontalAlignment = Alignment.End) {
-                    TelemetryBadge(daysLeft(soonest, now).let { d -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_trash_next, d, d) }, AmberLight)
+                    TelemetryBadge(daysLeft(it, System.currentTimeMillis()).let { d -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_trash_next, d, d) }, AmberLight)
                     Text(stringResource(R.string.tl_trash_next_sub), style = Telemetry.sm, color = TextSecondary)
                 }
             }
@@ -506,33 +527,6 @@ private fun TrashSection(
         if (total == 0) {
             Text(stringResource(R.string.tl_trash_empty), color = TextSecondary)
             return@Column
-        }
-        Text(stringResource(R.string.tl_trash_recent), style = Telemetry.labelCaps, color = TextSecondary)
-        items.forEach { item ->
-            val exists = File(item.quarantinePath).exists()
-            val left = daysLeft(item.expiresAt, now)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = IndigoLight, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(item.fileName, style = Telemetry.sm, color = TextPrimary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                    Text(
-                        when {
-                            !exists -> stringResource(R.string.tl_trash_missing, formatBytes(item.sizeBytes))
-                            left <= 0 -> stringResource(R.string.tl_trash_item_today, formatBytes(item.sizeBytes))
-                            else -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_trash_item, left, formatBytes(item.sizeBytes), left)
-                        },
-                        style = Telemetry.sm,
-                        color = TextSecondary,
-                    )
-                }
-                TextButton(onClick = { onRestore(item.id) }, enabled = !busy && exists) {
-                    Text(stringResource(R.string.tl_restore), color = if (exists) EmeraldLight else TextMuted)
-                }
-            }
-        }
-        if (items.size < total) {
-            TextButton(onClick = onShowAll) { Text(stringResource(R.string.tl_show_more, total), color = EmeraldLight) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
@@ -557,6 +551,32 @@ private fun TrashSection(
             ) {
                 AutoSizeText(stringResource(R.string.tl_empty, formatBytes(bytes)), MaterialTheme.typography.labelLarge, OnDestructive, minSize = 10.sp)
             }
+        }
+    }
+}
+
+@Composable
+private fun TrashItemRow(row: TrashRow, busy: Boolean, onRestore: (Long) -> Unit) {
+    val item = row.item
+    val exists = row.present
+    val left = daysLeft(item.expiresAt, System.currentTimeMillis())
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = IndigoLight, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(item.fileName, style = Telemetry.sm, color = TextPrimary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(
+                when {
+                    !exists -> stringResource(R.string.tl_trash_missing, formatBytes(item.sizeBytes))
+                    left <= 0 -> stringResource(R.string.tl_trash_item_today, formatBytes(item.sizeBytes))
+                    else -> androidx.compose.ui.res.pluralStringResource(R.plurals.tl_trash_item, left, formatBytes(item.sizeBytes), left)
+                },
+                style = Telemetry.sm,
+                color = TextSecondary,
+            )
+        }
+        TextButton(onClick = { onRestore(item.id) }, enabled = !busy && exists) {
+            Text(stringResource(R.string.tl_restore), color = if (exists) EmeraldLight else TextMuted)
         }
     }
 }

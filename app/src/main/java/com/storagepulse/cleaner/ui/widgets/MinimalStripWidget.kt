@@ -35,7 +35,7 @@ class MinimalStripWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = loadWidgetState(context)
-        provideContent { Content(state) }
+        provideContent { Content(liveWidgetState(state)) }
     }
 
     @Composable

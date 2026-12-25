@@ -8,6 +8,8 @@ import com.storagepulse.cleaner.data.gallery.MediaEntry
 import com.storagepulse.cleaner.data.gallery.MediaFolder
 import com.storagepulse.cleaner.data.vault.VaultRepository
 import com.storagepulse.cleaner.data.vault.VaultSession
+import com.storagepulse.cleaner.data.trash.SafeTrashRepository
+import com.storagepulse.cleaner.data.trash.TrashMoveResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +31,8 @@ sealed interface GalleryMessage {
     data object CoverSet : GalleryMessage
     data class Cropped(val name: String) : GalleryMessage
     data object CropFailed : GalleryMessage
+    data class Trashed(val files: Int, val bytes: Long) : GalleryMessage
+    data object NeedsFullAccess : GalleryMessage
 }
 
 data class GalleryUiState(
@@ -59,8 +63,9 @@ data class GalleryUiState(
             val scoped = when {
                 openFolder != null -> src.filter { it.folder == openFolder }
                 mode == GalleryMode.DCIM -> src.filter { it.path.contains("/DCIM/", ignoreCase = true) }
+                query.isNotBlank() -> src
                 else -> emptyList()
-            }.filter { query.isBlank() || it.name.contains(query, true) }
+            }.filter { query.isBlank() || it.name.contains(query.trim(), true) || (openFolder == null && it.folder.substringAfterLast('/').contains(query.trim(), true)) }
             return when (sort) {
                 GallerySort.SIZE -> scoped.sortedByDescending { it.sizeBytes }
                 GallerySort.DATE -> scoped.sortedByDescending { it.modified }
@@ -68,7 +73,7 @@ data class GalleryUiState(
             }
         }
 
-    val showsMedia: Boolean get() = openFolder != null || mode == GalleryMode.DCIM
+    val showsMedia: Boolean get() = openFolder != null || mode == GalleryMode.DCIM || query.isNotBlank()
     val selectedEntries: List<MediaEntry> get() = index?.entries.orEmpty().filter { it.path in selected }
 }
 
@@ -79,6 +84,8 @@ class GalleryViewModel @Inject constructor(
     private val repo: GalleryRepository,
     private val vault: VaultRepository,
     private val session: VaultSession,
+    private val safeTrash: SafeTrashRepository,
+    private val context: android.app.Application,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(GalleryUiState())
@@ -108,12 +115,29 @@ class GalleryViewModel @Inject constructor(
     fun toggle(path: String) = _state.update { it.copy(selected = if (path in it.selected) it.selected - path else it.selected + path) }
     fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
 
+    /** Replacing or removing files needs All Files Access; Scoped Mode is read-only. */
+    private fun canChangeFiles(): Boolean {
+        val ok = com.storagepulse.cleaner.data.storage.StorageAccess.hasAllFilesAccess(context)
+        if (!ok) _message.value = GalleryMessage.NeedsFullAccess
+        return ok
+    }
+
+    fun trashSelected() = work {
+        if (!canChangeFiles()) return@work
+        val moved = safeTrash.moveToSafeTrash(_state.value.selected.map(::File)).filterIsInstance<TrashMoveResult.Moved>()
+        _message.value = GalleryMessage.Trashed(moved.size, moved.sumOf { it.item.sizeBytes })
+        com.storagepulse.cleaner.data.storage.scanAndWait(context, moved.map { it.item.originalPath })
+        reload()
+    }
+
     fun stripGps() = work {
+        if (!canChangeFiles()) return@work
         val r = repo.stripGps(_state.value.selected.toList())
         _message.value = GalleryMessage.GpsStripped(r.stripped, r.skipped)
     }
 
     fun lockSelected() = work {
+        if (!canChangeFiles()) return@work
         val r = vault.lock(_state.value.selected.toList())
         _state.update { it.copy(selected = it.selected - r.lockedPaths) }
         _message.value = GalleryMessage.Locked(r.locked, r.failed)

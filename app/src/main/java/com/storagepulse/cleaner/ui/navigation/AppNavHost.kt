@@ -35,6 +35,8 @@ import com.storagepulse.cleaner.ui.screens.compressor.CompressorNav
 import com.storagepulse.cleaner.ui.screens.compressor.VideoCompressorScreen
 import com.storagepulse.cleaner.ui.screens.social.SocialCleanerScreen
 import com.storagepulse.cleaner.ui.screens.social.SocialNav
+import com.storagepulse.cleaner.ui.screens.review.ClutterReviewScreen
+import com.storagepulse.cleaner.ui.screens.review.LargestFilesScreen
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -78,9 +80,9 @@ fun AppNavHost(viewModel: AppStartViewModel = hiltViewModel()) {
 
     // Widget / notification deep links (only once storage access is set up).
     val deepLink by DeepLinks.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(deepLink, start) {
+    LaunchedEffect(deepLink, currentRoute) {
         val route = deepLink ?: return@LaunchedEffect
-        if (start == Routes.ONBOARDING) return@LaunchedEffect
+        if (currentRoute == null || currentRoute == Routes.ONBOARDING) return@LaunchedEffect
         DeepLinks.consume()
         when {
             // Dashboard is the root: pop to it (navigateToTab would restore the saved stack on top).
@@ -136,7 +138,10 @@ fun AppNavHost(viewModel: AppStartViewModel = hiltViewModel()) {
             composable(Routes.DASHBOARD) {
                 MainStorageCommandCenterScreen(
                     actions = DashboardActions(
-                        onReviewAndClean = { navController.navigateToTab(Routes.AI_CLEAN) },
+                        onReviewAndClean = { navController.navigate(Routes.CLUTTER) },
+                        onOpenAiClean = { navController.navigateToTab(Routes.AI_CLEAN) },
+                        onOpenLargestFiles = { navController.navigate(Routes.LARGEST_FILES) },
+                        onOpenApps = { navController.navigateToTab(Routes.TOOLS) },
                         onOpenTreemap = { navController.navigateToTab(Routes.TREEMAP) },
                         onOpenSwipeDeck = { navController.navigate(Routes.SWIPE_DECK) },
                         onOpenCompressor = { navController.navigate(Routes.COMPRESSOR) },
@@ -148,8 +153,17 @@ fun AppNavHost(viewModel: AppStartViewModel = hiltViewModel()) {
             composable(Routes.TREEMAP) {
                 DiskTreemapScreen(
                     onCompressFolder = { folder -> navController.navigate(Routes.compressor(folder)) },
+                    onOpenSafeTrash = { navController.navigate(Routes.SAFE_TRASH) },
+                    onOpenLargestFiles = { navController.navigate(Routes.LARGEST_FILES) },
                 )
             }
+            composable(Routes.CLUTTER) {
+                ClutterReviewScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenSafeTrash = { navController.navigate(Routes.SAFE_TRASH) },
+                )
+            }
+            composable(Routes.LARGEST_FILES) { LargestFilesScreen(onBack = { navController.popBackStack() }) }
             composable(Routes.AI_CLEAN) { AiDuplicateCleanerScreen() }
             composable(Routes.GALLERY) {
                 FastGalleryAndVaultScreen(

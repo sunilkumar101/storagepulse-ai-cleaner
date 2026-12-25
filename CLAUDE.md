@@ -27,7 +27,7 @@ Run `/verify-build` after every meaningful code change and `/adb-live-test` afte
 
 ## 3. Reference repos (`/reference_repos/`, git-ignored)
 
-Shallow clones for **reading algorithms only**. Write 100% original Kotlin + Compose code — never copy code. sdmaid-se, Fossify Gallery and Amaze are **GPL-3.0**; copying from them would force our commercial app to be GPL. diskusage is Apache-2.0 but we still write our own.
+Shallow clones for **reading algorithms only**. Write 100% original Kotlin + Compose code — never copy code. sdmaid-se, Fossify Gallery and Amaze are **GPL-3.0**; copying from them would force our commercial app to be GPL. diskusage is GPL v2+ as well. Only ideas are allowed, never code.
 
 **TOKEN-SAVING RULE:** never read or search an entire repo. Open only these files/folders, and only when the task needs them:
 
@@ -136,6 +136,9 @@ All widgets use the Obsidian Telemetry colors, update via WorkManager (not tight
 - Play Console (2026-10-29, account skkhatri2024@gmail.com, personal): App content all done (privacy policy, ads, IARC, Data safety = AdMob data only, photo/video + All files access declarations), store settings (Tools), default listing (fastlane text + icon/feature/8 shots), Closed testing - Alpha draft release 1 (1.0.0) with 178 countries, one-time product `storagepulse_pro_lifetime` / option `lifetime` active at USD 2.99. Left for the user: add 12+ testers, send for review, run 14 days, apply for production. AABs over 10 MB must be dragged in by the user (browser upload limit).
 - AdMob (2026-10-29, account engsunilkumarkhatri@gmail.com, Chrome `authuser=2`): app "StoragePulse AI" `~3510372657` with 4 units matching the gradle ids; GDPR message "StoragePulse EU consent" published (Do not consent = on, privacy URL set). app-ads.txt already live at https://sunilkumar101.github.io/app-ads.txt (repo `sunilkumar101.github.io`, shared by all apps). Left: once the app is live on Play, AdMob → Apps → "Add store" to lift limited ad serving; payment method/identity when earnings reach the threshold.
 - Cold start: debug build ~4.4 s (unoptimised debug code), release-like `staging` build (R8, debug-signed: `./gradlew installStaging`) ~0.5 s. Use `staging` for perf checks and R8 smoke tests. AdMob `OPTIMIZE_INITIALIZATION` / `OPTIMIZE_AD_LOADING` flags are on.
+- Phase 11 (1.1.0, versionCode 2, 2026-12-25; answer to a 2-star review "Does not show files in system"): the map covers the whole device. `data/storage/DeviceTree` + `AppFootprintSource` add Apps (StorageStats + Usage Access), Android system and SD cards to the file tree; used space = StatFs, not `getFreeBytes()` (that counts clearable cache as free). New screens `ui/screens/review/` (`clutter_review`, `largest_files`). Other apps' `Android/data` and `/data` can never be listed file by file: show sizes only and say so.
+- R8 trap: R8 merged Media3 factories with unrelated classes and added casts to `LogSessionId` (API 31), so the compressor crashed on Android 11 and older in minified builds only (1.0.0 shipped with it). `proguard-rules.pro` keeps `androidx.media3.**` and `androidx.biometric.**` from merging. Before every release run `python scripts/check_api_casts.py <apk> <mapping.txt>` and test compressor, vault and swipe deck on the `staging` build, not debug.
+- `staging` uses Google TEST ad ids. `data/compressor/Mp4CreationTime` restores the recording date (the muxer writes "now"). Never call `adoptOrphans` / `emptyTrashPermanently` from a device test: with an in-memory DB it would delete the user's real trash.
 - After changing files, call `data/storage/scanAndWait()` (not fire-and-forget `scanFile`) before reloading MediaStore, or the gallery shows stale rows.
 
 ### `/adb-live-test` notes (this machine)

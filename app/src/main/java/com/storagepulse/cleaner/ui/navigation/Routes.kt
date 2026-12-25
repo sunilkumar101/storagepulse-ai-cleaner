@@ -20,6 +20,8 @@ object Routes {
     fun compressor(folder: String) = "$COMPRESSOR?$ARG_FOLDER=${android.net.Uri.encode(folder)}"
     const val CHAT_CLEANER = "chat_cleaner"
     const val SAFE_TRASH = "safe_trash"
+    const val CLUTTER = "clutter_review"
+    const val LARGEST_FILES = "largest_files"
     const val VAULT = "vault"
     const val SETTINGS = "settings"
 

@@ -3,6 +3,7 @@ package com.storagepulse.cleaner.ui.widgets
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -63,6 +64,17 @@ fun widgetDeps(context: Context): WidgetDeps =
 
 /** What every widget needs to draw, read once per update. */
 data class WidgetState(val data: WidgetData, val isPro: Boolean, val accent: AccentColor)
+
+/** Live state inside a running widget session, so an update is never drawn with old numbers. */
+@Composable
+fun liveWidgetState(initial: WidgetState): WidgetState {
+    val context = androidx.glance.LocalContext.current
+    val flow = androidx.compose.runtime.remember {
+        val deps = widgetDeps(context)
+        kotlinx.coroutines.flow.combine(deps.widgetData().data, deps.pro().isPro, deps.settings().accent, ::WidgetState)
+    }
+    return flow.collectAsState(initial).value
+}
 
 suspend fun loadWidgetState(context: Context): WidgetState {
     val deps = widgetDeps(context)

@@ -18,8 +18,20 @@ object StorageAccess {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            legacyPermissions.all { context.isGranted(it) }
+            // On Android 10 the permissions alone are not enough: without legacy storage the OS
+            // hides every file that belongs to another app.
+            legacyPermissions.all { context.isGranted(it) } &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Environment.isExternalStorageLegacy())
         }
+
+    /** Android 11+ keeps these folders closed to every app, even with All Files Access. */
+    fun isClosedByAndroid(path: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return closedFolder.containsMatchIn(path)
+    }
+
+    private val closedFolder =
+        Regex("^/storage/(emulated/\\d+|[^/]+)/Android/(data|obb)(/|$)", RegexOption.IGNORE_CASE)
 
     /** Runtime permissions that give full-disk access below Android 11. */
     val legacyPermissions: Array<String> = arrayOf(

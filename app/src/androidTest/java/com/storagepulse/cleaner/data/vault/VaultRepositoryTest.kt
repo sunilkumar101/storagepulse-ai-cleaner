@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.storagepulse.cleaner.data.db.AppDatabase
 import com.storagepulse.cleaner.data.storage.StorageAccess
+import com.storagepulse.cleaner.data.storage.AppFootprintSource
 import com.storagepulse.cleaner.data.storage.StorageScannerRepository
 import com.storagepulse.cleaner.data.storage.scanAndWait
 import kotlinx.coroutines.flow.first
@@ -41,7 +42,7 @@ class VaultRepositoryTest {
         context = ApplicationProvider.getApplicationContext()
         assumeTrue("All Files Access not granted", StorageAccess.hasAllFilesAccess(context))
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        repo = VaultRepository(context, db.vaultDao(), StorageScannerRepository(context))
+        repo = VaultRepository(context, db.vaultDao(), StorageScannerRepository(context, AppFootprintSource(context)))
         original = Random(42).nextBytes(2_500_000) // > 2 chunks of 1 MiB
         file = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "sptest_vault_${System.nanoTime()}.bin")
         file.writeBytes(original)

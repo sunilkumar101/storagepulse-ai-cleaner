@@ -32,6 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Delete
@@ -81,10 +85,14 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.storagepulse.cleaner.R
+import com.storagepulse.cleaner.data.storage.DeviceTree
+import com.storagepulse.cleaner.data.storage.FileClassifier
 import com.storagepulse.cleaner.data.storage.StorageAccess
+import com.storagepulse.cleaner.data.storage.StorageTree
 import com.storagepulse.cleaner.data.storage.model.ClutterKind
 import com.storagepulse.cleaner.data.storage.model.CleanupBreakdown
 import com.storagepulse.cleaner.data.storage.model.DuplicateGroup
+import com.storagepulse.cleaner.data.storage.model.NodeKind
 import com.storagepulse.cleaner.data.storage.model.ScanState
 import com.storagepulse.cleaner.data.storage.model.StorageNode
 import com.storagepulse.cleaner.ui.components.AutoSizeText
@@ -119,6 +127,8 @@ import java.util.concurrent.TimeUnit
 @Composable
 fun DiskTreemapScreen(
     onCompressFolder: (String) -> Unit,
+    onOpenSafeTrash: () -> Unit,
+    onOpenLargestFiles: () -> Unit,
     viewModel: TreemapViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -129,10 +139,17 @@ fun DiskTreemapScreen(
     // Back gesture zooms out until the storage root.
     BackHandler(enabled = state.canZoomOut) { viewModel.zoomOut() }
 
-    // Came back from granting All Files Access: map the whole disk.
+    fun open(intent: android.content.Intent) = runCatching { context.startActivity(intent) }.isSuccess
+
+    var triedAppSizes by remember { mutableStateOf(false) }
+
+    // Came back from granting All Files Access or Usage Access: map everything.
     LifecycleResumeEffect(state.scan) {
         val done = state.scan as? ScanState.Done
         if (done != null && done.snapshot.root == null && StorageAccess.hasAllFilesAccess(context)) {
+            viewModel.rescan()
+        } else if (done != null && state.appsLocked && !triedAppSizes && viewModel.hasUsageAccess()) {
+            triedAppSizes = true // once: some phones refuse to report sizes even with access
             viewModel.rescan()
         }
         onPauseOrDispose { }
@@ -142,7 +159,9 @@ fun DiskTreemapScreen(
     if (purge is PurgeState.Finished) {
         val r = purge.result
         val moved = pluralStringResource(R.plurals.purge_done, r.movedFiles, formatCount(r.movedFiles), formatBytes(r.movedBytes))
-        val msg = if (r.skippedFiles > 0) {
+        val msg = if (r.movedFiles == 0 && r.failedFiles > 0) {
+            stringResource(R.string.purge_failed)
+        } else if (r.skippedFiles > 0) {
             moved + " " + pluralStringResource(R.plurals.purge_skipped, r.skippedFiles, r.skippedFiles)
         } else {
             moved
@@ -176,8 +195,7 @@ fun DiskTreemapScreen(
                     when {
                         root != null && current != null -> {
                             BreadcrumbBar(
-                                root = root,
-                                current = current,
+                                trail = state.trail,
                                 onGoTo = viewModel::goTo,
                                 onUp = { viewModel.zoomOut() },
                             )
@@ -190,15 +208,30 @@ fun DiskTreemapScreen(
                                 onReset = { viewModel.goTo(root.path) },
                                 onOther = { folder -> previewPath = folder },
                             )
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenLargestFiles,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceStroke),
+                            ) { Text(stringResource(R.string.tm_largest), color = EmeraldLight) }
                             state.selected?.let { sel ->
                                 InspectorCard(
                                     node = sel,
                                     state = state,
                                     onView = { previewPath = sel.path },
                                     onCompress = {
-                                        onCompressFolder(if (sel.isDirectory) sel.path else sel.path.substringBeforeLast('/'))
+                                        onCompressFolder(sel.path)
                                     },
                                     onPurge = viewModel::requestPurge,
+                                    onTrashFile = { viewModel.requestTrashFile(sel.path) },
+                                    onOpenFile = { FileOpener.open(context, java.io.File(sel.path)) },
+                                    onAppInfo = { sel.packageName?.let { open(viewModel.appInfoIntent(it)) } },
+                                    onUsageAccess = {
+                                        if (!open(viewModel.usageAccessIntent())) {
+                                            open(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                        }
+                                    },
+                                    onOpenSafeTrash = onOpenSafeTrash,
                                 )
                             }
                             if (state.selectedDuplicates.isNotEmpty()) {
@@ -237,6 +270,12 @@ fun DiskTreemapScreen(
             onConfirm = viewModel::confirmPurge,
             onDismiss = viewModel::dismissPurge,
         )
+        is PurgeState.ConfirmFile -> TrashFileDialog(
+            name = File(purge.path).name,
+            sizeBytes = purge.sizeBytes,
+            onConfirm = viewModel::confirmTrashFile,
+            onDismiss = viewModel::dismissPurge,
+        )
         is PurgeState.Working -> PurgeProgressDialog(purge.done, purge.total)
         else -> Unit
     }
@@ -244,12 +283,17 @@ fun DiskTreemapScreen(
     previewPath?.let { path ->
         FolderPreviewSheet(
             path = path,
-            title = if (path == state.root?.path) stringResource(R.string.tm_root_name) else File(path).name,
-            sizeOf = { p -> state.root?.let { com.storagepulse.cleaner.data.storage.StorageTree.find(it, p)?.sizeBytes } },
+            node = state.root?.let { StorageTree.find(it, path) },
+            sizeOf = { p -> state.root?.let { StorageTree.find(it, p)?.sizeBytes } },
+            onTrashFile = viewModel::requestTrashFile,
             onOpenFolder = { folder ->
                 previewPath = null
-                state.root?.let { com.storagepulse.cleaner.data.storage.StorageTree.find(it, folder) }
-                    ?.let(viewModel::drillInto)
+                // Folders Android keeps closed are measured under Apps instead.
+                val closed = StorageAccess.isClosedByAndroid(folder)
+                state.root?.let { root ->
+                    if (closed) StorageTree.find(root, DeviceTree.APPS) ?: StorageTree.find(root, DeviceTree.SYSTEM)
+                    else StorageTree.find(root, folder)
+                }?.let(viewModel::drillInto)
             },
             onDismiss = { previewPath = null },
         )
@@ -294,21 +338,13 @@ private fun TreemapHeader(scanning: Boolean, onRescan: () -> Unit) {
 
 @Composable
 private fun BreadcrumbBar(
-    root: StorageNode,
-    current: StorageNode,
+    trail: List<StorageNode>,
     onGoTo: (String) -> Unit,
     onUp: () -> Unit,
 ) {
-    // The root ("/storage/emulated/0") is one short crumb; deeper segments jump to themselves.
-    val rootLabel = stringResource(R.string.tm_root_crumb)
-    val crumbs: List<Pair<String, String>> = buildList {
-        add(rootLabel to root.path)
-        var acc = root.path
-        current.path.removePrefix(root.path).split('/').filter { it.isNotEmpty() }.forEach { seg ->
-            acc = "$acc/$seg"
-            add(seg to acc)
-        }
-    }
+    val root = trail.firstOrNull() ?: return
+    val current = trail.last()
+    val crumbs = trail.map { it.name to it.path }
     val listState = rememberLazyListState()
     LaunchedEffect(current.path) { listState.animateScrollToItem((crumbs.size - 1).coerceAtLeast(0)) }
 
@@ -410,7 +446,7 @@ private fun MapCard(
 ) {
     val current = state.current ?: return
     val other = stringResource(R.string.tm_other)
-    val centerLabel = if (current.path == state.root?.path) stringResource(R.string.tm_root_name) else current.name
+    val centerLabel = current.name
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.tm_map_title), style = Telemetry.labelCaps, color = TextSecondary, maxLines = 1)
@@ -452,6 +488,15 @@ private fun MapCard(
                 }
             }
         }
+        val volume = (state.scan as? ScanState.Done)?.snapshot?.volume
+        if (volume != null && current.kind == NodeKind.DEVICE) {
+            Text(
+                stringResource(R.string.tm_accounted, formatBytes(volume.occupiedBytes), formatBytes(volume.totalBytes)) +
+                    if (volume.clearableBytes > 100_000_000L) " " + stringResource(R.string.tm_clearable, formatBytes(volume.clearableBytes)) else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+            )
+        }
         Text(
             stringResource(if (state.mode == VisualMode.TREEMAP) R.string.tm_hint else R.string.tm_hint_rings),
             style = MaterialTheme.typography.bodySmall,
@@ -469,7 +514,13 @@ private fun InspectorCard(
     onView: () -> Unit,
     onCompress: () -> Unit,
     onPurge: () -> Unit,
+    onTrashFile: () -> Unit,
+    onOpenFile: () -> Unit,
+    onAppInfo: () -> Unit,
+    onUsageAccess: () -> Unit,
+    onOpenSafeTrash: () -> Unit,
 ) {
+    val isFile = node.kind.hasRealPath && !node.isDirectory
     val clutterBytes = state.clutterBytes
     val breakdown = CleanupBreakdown.from(state.selectedClutter)
     Column(
@@ -482,10 +533,10 @@ private fun InspectorCard(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.FolderOpen, null, tint = EmeraldLight, modifier = Modifier.size(22.dp))
+            Icon(iconFor(node), null, tint = EmeraldLight, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(10.dp))
             Text(
-                text = node.path,
+                text = if (node.kind == NodeKind.FILES) node.path else node.name,
                 style = Telemetry.md,
                 color = TextPrimary,
                 maxLines = 1,
@@ -494,9 +545,14 @@ private fun InspectorCard(
             )
             Spacer(Modifier.width(8.dp))
             TelemetryBadge(
-                text = stringResource(if (clutterBytes > 0) R.string.tm_safe_to_purge else R.string.tm_no_clutter),
-                color = if (clutterBytes > 0) EmeraldLight else TextMuted,
+                text = if (clutterBytes > 0) stringResource(R.string.tm_safe_to_purge) else formatBytes(node.sizeBytes),
+                color = if (clutterBytes > 0) EmeraldLight else TextSecondary,
             )
+        }
+
+        if (!node.kind.hasRealPath && node.kind != NodeKind.DEVICE) {
+            VirtualNodeBody(node, onAppInfo, onUsageAccess, onOpenSafeTrash)
+            return@Column
         }
 
         Row(
@@ -518,19 +574,25 @@ private fun InspectorCard(
         Row(verticalAlignment = Alignment.Top) {
             Icon(Icons.Outlined.Info, null, tint = AmberLight, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(explainClutter(breakdown), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text(
+                when {
+                    node.kind == NodeKind.DEVICE && clutterBytes == 0L -> stringResource(R.string.tm_explain_device)
+                    isFile && clutterBytes == 0L -> stringResource(R.string.tm_explain_file)
+                    else -> explainClutter(breakdown)
+                }, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionButton(
                 icon = Icons.Outlined.Visibility,
-                label = stringResource(R.string.tm_view),
+                label = stringResource(if (isFile) R.string.tm_open else R.string.tm_view),
                 container = SurfaceRaised,
                 content = TextPrimary,
-                onClick = onView,
+                onClick = if (isFile) onOpenFile else onView,
                 modifier = Modifier.weight(1f),
             )
-            ActionButton(
+            val compressible = remember(node) { hasVideo(node) }
+            if (node.kind != NodeKind.DEVICE && compressible) ActionButton(
                 icon = Icons.Outlined.Compress,
                 label = stringResource(R.string.tm_compress),
                 container = Indigo.copy(alpha = 0.28f),
@@ -538,7 +600,14 @@ private fun InspectorCard(
                 onClick = onCompress,
                 modifier = Modifier.weight(1.1f),
             )
-            ActionButton(
+            if (isFile) ActionButton(
+                icon = Icons.Outlined.Delete,
+                label = stringResource(R.string.tm_trash_file),
+                container = DestructiveRed,
+                content = OnDestructive,
+                onClick = onTrashFile,
+                modifier = Modifier.weight(1.4f),
+            ) else ActionButton(
                 icon = Icons.Outlined.Delete,
                 label = if (clutterBytes > 0) stringResource(R.string.tm_purge, formatBytes(clutterBytes)) else stringResource(R.string.tm_purge_none),
                 // High-contrast destructive style: bright white on #EF4444.
@@ -549,6 +618,61 @@ private fun InspectorCard(
                 modifier = Modifier.weight(1.4f),
             )
         }
+    }
+}
+
+/** Only videos can be compressed: offer it for a video, or a folder that contains one. */
+private fun hasVideo(node: StorageNode): Boolean =
+    if (node.isDirectory) node.children.any(::hasVideo) else FileClassifier.isVideo(FileClassifier.extensionOf(node.name))
+
+private fun iconFor(node: StorageNode): ImageVector = when (node.kind) {
+    NodeKind.DEVICE, NodeKind.INTERNAL -> Icons.Outlined.PhoneAndroid
+    NodeKind.SD_CARD -> Icons.Outlined.SdStorage
+    NodeKind.APPS, NodeKind.APP, NodeKind.APP_PART, NodeKind.APPS_LOCKED -> Icons.Outlined.Apps
+    NodeKind.SYSTEM -> Icons.Outlined.Memory
+    NodeKind.TRASH -> Icons.Outlined.Delete
+    NodeKind.FILES -> if (node.isDirectory) Icons.Outlined.FolderOpen else Icons.Outlined.Description
+}
+
+/** Inspector for blocks that are not folders: says what they are, why no files show, and what to do. */
+@Composable
+private fun VirtualNodeBody(
+    node: StorageNode,
+    onAppInfo: () -> Unit,
+    onUsageAccess: () -> Unit,
+    onOpenSafeTrash: () -> Unit,
+) {
+    if (node.kind == NodeKind.APP) {
+        Row(
+            Modifier.fillMaxWidth().background(SurfaceSunken, RoundedCornerShape(12.dp)).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            node.children.forEach {
+                Stat(it.name.uppercase(), formatBytes(it.sizeBytes), Telemetry.md, TextPrimary, Modifier.weight(1f))
+            }
+        }
+    }
+    val text = when (node.kind) {
+        NodeKind.APP -> R.string.tm_explain_app
+        NodeKind.APPS -> R.string.tm_explain_apps
+        NodeKind.APP_PART -> R.string.tm_explain_app_part
+        NodeKind.APPS_LOCKED -> R.string.tm_explain_apps_locked
+        NodeKind.TRASH -> R.string.tm_explain_trash
+        else -> R.string.tm_explain_system
+    }
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(Icons.Outlined.Info, null, tint = AmberLight, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(text), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+    }
+    val action: Triple<ImageVector, Int, () -> Unit>? = when (node.kind) {
+        NodeKind.APP -> Triple(Icons.Outlined.Info, R.string.tm_app_info, onAppInfo)
+        NodeKind.APPS_LOCKED -> Triple(Icons.Outlined.Apps, R.string.tm_show_app_sizes, onUsageAccess)
+        NodeKind.TRASH -> Triple(Icons.Outlined.Delete, R.string.tm_open_trash, onOpenSafeTrash)
+        else -> null
+    }
+    action?.let { (icon, label, onClick) ->
+        ActionButton(icon, stringResource(label), EmeraldLight, OnEmeraldLight, onClick, Modifier.fillMaxWidth())
     }
 }
 
@@ -734,6 +858,30 @@ private fun PurgeConfirmDialog(breakdown: CleanupBreakdown, onConfirm: () -> Uni
                     if (n > 0) Text("• " + pluralStringResource(res, n, n), color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(stringResource(R.string.purge_note), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = DestructiveRed, contentColor = OnDestructive),
+            ) { Text(stringResource(R.string.purge_confirm), maxLines = 1) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.purge_cancel), color = TextPrimary) }
+        },
+    )
+}
+
+@Composable
+private fun TrashFileDialog(name: String, sizeBytes: Long, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = { Text(stringResource(R.string.purge_title, formatBytes(sizeBytes)), color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(name, color = TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.purge_file_note), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {

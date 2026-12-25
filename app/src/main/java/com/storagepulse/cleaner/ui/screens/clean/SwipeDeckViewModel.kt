@@ -30,6 +30,7 @@ sealed interface SwipeMessage {
     data class Trashed(val name: String) : SwipeMessage
     data class Failed(val reason: String) : SwipeMessage
     data class Undone(val name: String) : SwipeMessage
+    data object NeedsFullAccess : SwipeMessage
 }
 
 data class SwipeUiState(
@@ -52,12 +53,13 @@ class SwipeDeckViewModel @Inject constructor(
     private val safeTrash: SafeTrashRepository,
     private val scanner: StorageScannerRepository,
     private val ads: AdMobManager,
+    private val context: android.app.Application,
 ) : ViewModel() {
 
     private var sessionAdShown = false
 
     /**
-     * End of a swipe session (deck finished, or the user leaves): after at least
+     * End of a swipe session (button on the "deck complete" card): after at least
      * [SESSION_AD_MIN_REVIEWED] reviews, free users may get one capped interstitial.
      */
     fun endSession(activity: android.app.Activity) {
@@ -88,6 +90,12 @@ class SwipeDeckViewModel @Inject constructor(
         }
     }
 
+    fun canMoveFiles(): Boolean {
+        val ok = com.storagepulse.cleaner.data.storage.StorageAccess.hasAllFilesAccess(context)
+        if (!ok) _message.value = SwipeMessage.NeedsFullAccess
+        return ok
+    }
+
     /** Swipe up / "Trash" button: move the current video to Safe Trash. */
     fun trashCurrent() {
         val s = _state.value
@@ -98,7 +106,6 @@ class SwipeDeckViewModel @Inject constructor(
             when (val r = safeTrash.moveToSafeTrash(listOf(File(item.path))).single()) {
                 is TrashMoveResult.Moved -> {
                     history.addLast(SwipeAction.Trashed(s.index, item, r.item.id))
-                    scanner.applyRemoval(mapOf(item.path to item.sizeBytes))
                     _message.value = SwipeMessage.Trashed(item.name)
                     advance(freed = item.sizeBytes)
                 }

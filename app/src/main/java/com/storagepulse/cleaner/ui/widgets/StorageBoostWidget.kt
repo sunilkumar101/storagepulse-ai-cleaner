@@ -2,7 +2,6 @@ package com.storagepulse.cleaner.ui.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -34,13 +33,13 @@ import com.storagepulse.cleaner.ui.navigation.Routes
 import com.storagepulse.cleaner.ui.util.formatBytes
 import androidx.compose.ui.graphics.Color
 
-/** 4×2 "StoragePulse": used/total, category bar, recoverable cache and Boost (opens AI Clean). Pro. */
+/** 4×2 "StoragePulse": used/total, category bar, what can be cleaned and Review (opens the review list). Pro. */
 class StorageBoostWidget : GlanceAppWidget() {
-    override val sizeMode = SizeMode.Responsive(setOf(DpSize(250.dp, 110.dp), DpSize(250.dp, 160.dp)))
+    override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = loadWidgetState(context)
-        provideContent { Content(state) }
+        provideContent { Content(liveWidgetState(state)) }
     }
 
     @Composable
@@ -93,7 +92,7 @@ class StorageBoostWidget : GlanceAppWidget() {
                 }
                 Row(
                     GlanceModifier.wrapContentWidth().rounded(accent).padding(horizontal = 12.dp, vertical = 8.dp)
-                        .clickable(actionStartActivity(openRouteIntent(context, Routes.AI_CLEAN))),
+                        .clickable(actionStartActivity(openRouteIntent(context, Routes.CLUTTER))),
                     verticalAlignment = Alignment.Vertical.CenterVertically,
                 ) {
                     Icon(R.drawable.ic_widget_bolt, onAccent, 14.dp)

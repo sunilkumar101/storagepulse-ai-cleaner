@@ -20,7 +20,30 @@ object StorageTree {
 
     /** Parent folder path, or null at the root. */
     fun parentPath(root: StorageNode, path: String): String? =
-        if (path == root.path || !path.startsWith(root.path)) null else path.substringBeforeLast('/')
+        chain(root, path).let { if (it.size < 2) null else it[it.size - 2].path }
+
+    /** Nodes from [root] down to [path]; empty when the path is not in the tree. */
+    fun chain(root: StorageNode, path: String): List<StorageNode> {
+        val out = arrayListOf(root)
+        while (out.last().path != path) {
+            val next = out.last().children.firstOrNull { c ->
+                c.path == path || (c.isDirectory && path.startsWith(c.path + "/"))
+            } ?: return emptyList()
+            out += next
+        }
+        return out
+    }
+
+    /** Every file kept in the tree (1 MB and more), largest first. */
+    fun filesBySize(roots: List<StorageNode>): List<StorageNode> {
+        val out = ArrayList<StorageNode>()
+        val stack = ArrayDeque(roots)
+        while (stack.isNotEmpty()) {
+            val node = stack.removeLast()
+            if (node.isDirectory) stack.addAll(node.children) else out += node
+        }
+        return out.sortedByDescending { it.sizeBytes }
+    }
 
     /**
      * Returns a new tree without the given files ([removed] = path → size). Only folders on

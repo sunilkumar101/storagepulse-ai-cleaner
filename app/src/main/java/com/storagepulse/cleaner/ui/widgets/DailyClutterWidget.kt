@@ -35,7 +35,7 @@ class DailyClutterWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = loadWidgetState(context)
-        provideContent { Content(state) }
+        provideContent { Content(liveWidgetState(state)) }
     }
 
     @Composable
@@ -56,9 +56,9 @@ class DailyClutterWidget : GlanceAppWidget() {
                 Box(GlanceModifier.rounded(WColors.Raised).padding(6.dp)) { Icon(R.drawable.ic_widget_clutter, WColors.Amber, 16.dp) }
             }
             Spacer(GlanceModifier.height(8.dp))
-            Line(context.resources.getQuantityString(R.plurals.wg_screenshots, d.screenshotCount, d.screenshotCount))
+            Line(context.resources.getQuantityString(R.plurals.wg_screenshots, d.screenshotCount, d.screenshotCount), actionStartActivity(openRouteIntent(context, Routes.AI_CLEAN)))
             Spacer(GlanceModifier.height(4.dp))
-            Line(context.resources.getQuantityString(R.plurals.wg_heavy_videos, d.heavyVideoCount, d.heavyVideoCount))
+            Line(context.resources.getQuantityString(R.plurals.wg_heavy_videos, d.heavyVideoCount, d.heavyVideoCount), swipe)
             Spacer(GlanceModifier.defaultWeight())
             Row(
                 GlanceModifier.fillMaxWidth().rounded(WColors.Indigo).padding(horizontal = 10.dp, vertical = 8.dp).clickable(swipe),
@@ -71,8 +71,8 @@ class DailyClutterWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun Line(text: String) {
-        Row(GlanceModifier.fillMaxWidth().rounded(WColors.Raised).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.Vertical.CenterVertically) {
+    private fun Line(text: String, onClick: androidx.glance.action.Action) {
+        Row(GlanceModifier.fillMaxWidth().clickable(onClick).rounded(WColors.Raised).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.Vertical.CenterVertically) {
             Dot(WColors.Amber, 5.dp)
             Spacer(GlanceModifier.width(6.dp))
             Mono(text, WColors.TextDim, 10.sp)

@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -44,7 +46,13 @@ data class AiCleanUiState(
     val busy: Boolean = false,
 ) {
     private val all: List<MediaCluster> get() = (engine as? DedupState.Ready)?.result?.clusters.orEmpty()
-    val selectedBytes: Long get() = all.flatMap { it.items }.filter { it.path in selected }.distinctBy { it.path }.sumOf { it.sizeBytes }
+    /** Selection inside the groups the current filter shows: the only files the main button moves. */
+    private val shownSelection: List<com.storagepulse.cleaner.data.dedup.MediaItem> by lazy {
+        clusters.flatMap { it.items }.filter { it.path in selected }.distinctBy { it.path }
+    }
+    val selectedCount: Int get() = shownSelection.size
+    val selectedPaths: List<String> get() = shownSelection.map { it.path }
+    val selectedBytes: Long get() = shownSelection.sumOf { it.sizeBytes }
     val flaggedFiles: Int get() = all.sumOf { it.suggested.size }
     val flaggedClusters: Int get() = all.count { it.suggested.isNotEmpty() }
 }
@@ -66,12 +74,20 @@ class AiCleanViewModel @Inject constructor(
      * a rewarded video; Pro, offline or no-fill never block. Closing the ad early cancels the move.
      */
     fun trashSelectedGated(activity: android.app.Activity) {
-        if (uiState.value.selected.size <= BULK_AD_THRESHOLD || !ads.adsEnabled.value) {
+        if (busy.value) return
+        // Never ask for an ad when the move cannot happen.
+        if (!StorageAccess.hasAllFilesAccess(context)) {
+            _message.value = CleanMessage.NeedsFullAccess
+            return
+        }
+        if (uiState.value.selectedCount <= BULK_AD_THRESHOLD || !ads.adsEnabled.value) {
             trashSelected()
             return
         }
+        busy.value = true
         viewModelScope.launch {
-            when (ads.showRewarded(activity)) {
+            val result = try { ads.showRewarded(activity) } finally { busy.value = false }
+            when (result) {
                 com.storagepulse.cleaner.ads.AdGateResult.DISMISSED -> _message.value = CleanMessage.AdNotFinished
                 else -> trashSelected()
             }
@@ -168,7 +184,7 @@ class AiCleanViewModel @Inject constructor(
 
     fun trashCluster(cluster: MediaCluster) = moveToTrash(selectedIn(cluster))
 
-    fun trashSelected() = moveToTrash(uiState.value.selected.toList())
+    fun trashSelected() = moveToTrash(uiState.value.selectedPaths)
 
     private fun moveToTrash(paths: List<String>) {
         if (paths.isEmpty() || busy.value) return
@@ -176,20 +192,19 @@ class AiCleanViewModel @Inject constructor(
             _message.value = CleanMessage.NeedsFullAccess
             return
         }
-        // Final guard: every exact/similar group keeps at least one photo.
-        val all = (engine.state.value as? DedupState.Ready)?.result?.clusters.orEmpty()
-        val wiped = all.any { c -> c.needsSurvivor() && c.items.all { it.path in paths } }
-        if (wiped) {
-            _message.value = CleanMessage.KeepOne
-            return
-        }
+        // While a new analysis runs there are no groups to check against: move nothing.
+        val all = (engine.state.value as? DedupState.Ready)?.result?.clusters ?: return
         busy.value = true
         viewModelScope.launch {
-            val results = safeTrash.moveToSafeTrash(paths.map(::File))
+            val safe = withContext(Dispatchers.IO) { keepSurvivors(paths, all) }
+            if (safe.isEmpty()) {
+                _message.value = CleanMessage.KeepOne
+                busy.value = false
+                return@launch
+            }
+            val results = safeTrash.moveToSafeTrash(safe.map(::File))
             val moved = results.filterIsInstance<TrashMoveResult.Moved>()
             val movedPaths = moved.map { it.item.originalPath }.toSet()
-            engine.remove(movedPaths)
-            scanner.applyRemoval(moved.associate { it.item.originalPath to it.item.sizeBytes })
             selected.value = selected.value - movedPaths
             _message.value = if (moved.isEmpty()) {
                 CleanMessage.Failed
@@ -198,6 +213,22 @@ class AiCleanViewModel @Inject constructor(
             }
             busy.value = false
         }
+    }
+
+    /**
+     * Final guard, checked on disk: every exact/similar group must keep one photo that still exists.
+     * Where the selection covers a whole group, one photo is taken out instead of refusing everything.
+     */
+    private fun keepSurvivors(paths: List<String>, clusters: List<MediaCluster>): List<String> {
+        val chosen = paths.toHashSet()
+        clusters.filter { c -> c.needsSurvivor() && c.items.any { it.path in chosen } }.forEach { c ->
+            val present = c.items.filter { File(it.path).let { f -> f.isFile && f.length() == it.sizeBytes } }
+            if (present.none { it.path !in chosen }) {
+                val keep = present.firstOrNull { it.path == c.keeper?.path } ?: present.firstOrNull()
+                keep?.let { chosen -= it.path }
+            }
+        }
+        return paths.filter { it in chosen }
     }
 
     /** Undo the last move: restore every file, then refresh analysis + storage map. */

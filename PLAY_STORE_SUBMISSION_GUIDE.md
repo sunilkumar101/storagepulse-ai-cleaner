@@ -1,6 +1,6 @@
 # StoragePulse AI: Google Play submission guide
 
-Copy-paste answers for Play Console. Package: `com.storagepulse.cleaner` · version 1.0.0 (versionCode 1) · targetSdk 36.
+Copy-paste answers for Play Console. Package: `com.storagepulse.cleaner` · version 1.1.0 (versionCode 2) · targetSdk 36.
 
 Privacy Policy URL: **https://sunilkumar101.github.io/storagepulse-ai-cleaner/privacy-policy.html**
 Contact email: **skkhatri2024@gmail.com**
@@ -96,7 +96,7 @@ Usage Access (`PACKAGE_USAGE_STATS`), `REQUEST_DELETE_PACKAGES`, `USE_BIOMETRIC`
 | Field | Value |
 |---|---|
 | App name | `StoragePulse: Disk Usage Map` (28/30) |
-| Short description | `fastlane/metadata/android/en-US/short_description.txt` (80/80) |
+| Short description | `fastlane/metadata/android/en-US/short_description.txt` (79/80) |
 | Full description | `fastlane/metadata/android/en-US/full_description.txt` (3,959/4,000) |
 | App icon 512×512 | `fastlane/metadata/android/en-US/images/icon.png` |
 | Feature graphic 1024×500 | `fastlane/metadata/android/en-US/images/featureGraphic.png` |

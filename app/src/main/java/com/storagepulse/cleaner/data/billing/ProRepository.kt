@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -70,7 +71,7 @@ class ProRepository @Inject constructor(
     val isPro: Flow<Boolean> = combine(purchased, debugOverride) { p, d -> p || d }
 
     private val _price = MutableStateFlow<String?>(null)
-    /** Localised price from Play, or null until loaded (the UI then shows $2.99). */
+    /** Localised price from Play, or null until loaded (the UI then shows no price). */
     val price: StateFlow<String?> = _price.asStateFlow()
 
     private val _events = MutableSharedFlow<ProEvent>(extraBufferCapacity = 4)
@@ -107,7 +108,7 @@ class ProRepository @Inject constructor(
             _events.emit(
                 when (syncPurchases()) {
                     true -> ProEvent.Restored
-                    false -> ProEvent.NothingToRestore
+                    false -> if (pending) ProEvent.Pending else ProEvent.NothingToRestore
                     null -> ProEvent.Unavailable
                 },
             )
@@ -141,16 +142,16 @@ class ProRepository @Inject constructor(
                     val ours = purchases.orEmpty().filter { PRODUCT_ID in it.products }
                     when {
                         ours.any { it.purchaseState == Purchase.PurchaseState.PURCHASED } -> {
-                            ours.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }.forEach { acknowledge(it) }
-                            setPurchased(true)
+                            setPurchased(true) // paid: unlock first, a slow acknowledge must not hold it back
                             _events.emit(ProEvent.Purchased)
+                            ours.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }.forEach { acknowledge(it) }
                         }
                         ours.any { it.purchaseState == Purchase.PurchaseState.PENDING } -> _events.emit(ProEvent.Pending)
                     }
                 }
                 BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
-                    syncPurchases()
-                    _events.emit(ProEvent.Restored)
+                    val owned = connect() && syncPurchases() == true
+                    _events.emit(if (owned) ProEvent.Restored else if (pending) ProEvent.Pending else ProEvent.Unavailable)
                 }
                 else -> emitFailure(result)
             }
@@ -173,9 +174,14 @@ class ProRepository @Inject constructor(
         )
     }
 
-    private suspend fun connect(): Boolean {
-        if (client.isReady) return true
-        return withTimeoutOrNull(10_000) {
+    private val connecting = kotlinx.coroutines.sync.Mutex()
+
+    /** A payment (e.g. cash) that Google Play has not confirmed yet. */
+    @Volatile private var pending = false
+
+    private suspend fun connect(): Boolean = connecting.withLock {
+        if (client.isReady) return@withLock true
+        withTimeoutOrNull(10_000) {
             suspendCancellableCoroutine { cont ->
                 client.startConnection(object : BillingClientStateListener {
                     override fun onBillingSetupFinished(result: BillingResult) {
@@ -222,16 +228,18 @@ class ProRepository @Inject constructor(
         val owned = suspendCancellableCoroutine<List<Purchase>?> { cont ->
             client.queryPurchasesAsync(params) { result, purchases ->
                 val r = if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                    purchases.filter { PRODUCT_ID in it.products && it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                    val ours = purchases.filter { PRODUCT_ID in it.products }
+                    pending = ours.any { it.purchaseState == Purchase.PurchaseState.PENDING }
+                    ours.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
                 } else {
                     null
                 }
                 if (cont.isActive) cont.resume(r)
             }
         } ?: return null
-        owned.forEach { acknowledge(it) }
         // Only Play's own answer changes the cached state (also handles refunds).
         setPurchased(owned.isNotEmpty())
+        owned.forEach { acknowledge(it) }
         return owned.isNotEmpty()
     }
 
@@ -239,8 +247,15 @@ class ProRepository @Inject constructor(
     private suspend fun acknowledge(purchase: Purchase) {
         if (purchase.isAcknowledged) return
         val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchase.purchaseToken).build()
-        suspendCancellableCoroutine { cont ->
-            client.acknowledgePurchase(params) { if (cont.isActive) cont.resume(Unit) }
+        // A failed try is repeated here and again on the next app start (syncPurchases).
+        repeat(3) { attempt ->
+            val ok = suspendCancellableCoroutine { cont ->
+                client.acknowledgePurchase(params) {
+                    if (cont.isActive) cont.resume(it.responseCode == BillingClient.BillingResponseCode.OK)
+                }
+            }
+            if (ok) return
+            kotlinx.coroutines.delay(2_000L * (attempt + 1))
         }
     }
 

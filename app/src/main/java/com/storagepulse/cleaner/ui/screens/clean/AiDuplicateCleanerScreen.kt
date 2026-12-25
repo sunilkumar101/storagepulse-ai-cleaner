@@ -125,7 +125,7 @@ fun AiDuplicateCleanerScreen(viewModel: AiCleanViewModel = hiltViewModel()) {
 
     val activity = androidx.activity.compose.LocalActivity.current
     val adsEnabled by viewModel.adsEnabled.collectAsStateWithLifecycle()
-    val bulkAd = adsEnabled && state.selected.size > AiCleanViewModel.BULK_AD_THRESHOLD
+    val bulkAd = adsEnabled && state.selectedCount > AiCleanViewModel.BULK_AD_THRESHOLD
     MessageEffect(message, snackbar, onUndo = viewModel::undo, onConsumed = viewModel::consumeMessage)
 
     // Keep the screen on while analysing: if the phone sleeps, aggressive OEM battery
@@ -161,7 +161,7 @@ fun AiDuplicateCleanerScreen(viewModel: AiCleanViewModel = hiltViewModel()) {
                         is DedupState.Analyzing -> item { AnalyzingCard(st) }
                         is DedupState.Failed -> item { InfoCard(stringResource(R.string.ai_failed)) }
                         is DedupState.Ready -> if (state.clusters.isEmpty()) {
-                            item { InfoCard(stringResource(R.string.ai_empty)) }
+                            item { InfoCard(stringResource(if (state.filter == DedupFilter.ALL) R.string.ai_empty else R.string.ai_empty_filter)) }
                         }
                         DedupState.Idle -> item { AnalyzingCard(null) }
                     }
@@ -183,7 +183,7 @@ fun AiDuplicateCleanerScreen(viewModel: AiCleanViewModel = hiltViewModel()) {
         }
 
         StickyTrashBar(
-            count = state.selected.size,
+            count = state.selectedCount,
             bytes = state.selectedBytes,
             busy = state.busy,
             onTrash = { confirm = true },
@@ -197,7 +197,7 @@ fun AiDuplicateCleanerScreen(viewModel: AiCleanViewModel = hiltViewModel()) {
             onDismissRequest = { confirm = false },
             containerColor = SurfaceCard,
             title = { Text(stringResource(R.string.ai_confirm_title, formatBytes(state.selectedBytes)), color = TextPrimary) },
-            text = { Text(androidx.compose.ui.res.pluralStringResource(R.plurals.ai_confirm_body, state.selected.size, formatCount(state.selected.size)), color = TextSecondary) },
+            text = { Text(androidx.compose.ui.res.pluralStringResource(R.plurals.ai_confirm_body, state.selectedCount, formatCount(state.selectedCount)), color = TextSecondary) },
             confirmButton = {
                 Button(
                     onClick = { confirm = false; activity?.let(viewModel::trashSelectedGated) ?: viewModel.trashSelected() },

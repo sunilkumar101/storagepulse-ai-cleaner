@@ -24,7 +24,9 @@ import com.storagepulse.cleaner.data.storage.StorageScannerRepository
 import com.storagepulse.cleaner.data.trash.SafeTrashRepository
 import com.storagepulse.cleaner.data.trash.TrashMoveResult
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -177,15 +179,20 @@ class MediaCompressorEngine @Inject constructor(
         if (!plan.worthIt) return CompressOutcome.Skipped("Already efficient")
 
         val parent = original.parentFile ?: return CompressOutcome.Failed("No folder")
-        val temp = File(parent, ".sp_tmp_${original.nameWithoutExtension}.mp4").apply { delete() }
+        val temp = File(parent, "$TEMP_PREFIX${original.nameWithoutExtension}.mp4").apply { delete() }
+        activeTemp = temp.path
         try {
             export(MediaItem.fromUri(item.uri), plan, temp.path, onProgress)
+        } catch (e: CancellationException) {
+            temp.delete()
+            throw e
         } catch (e: Exception) {
             temp.delete()
             return CompressOutcome.Failed(e.message ?: "Encoding failed")
         }
 
-        return withContext(Dispatchers.IO) {
+        return withContext(NonCancellable + Dispatchers.IO) {
+            Mp4CreationTime.set(temp, item.dateTaken.takeIf { it > 0 } ?: original.lastModified())
             val outBytes = temp.length()
             val outDuration = durationMs(temp.path)
             when {
@@ -195,7 +202,7 @@ class MediaCompressorEngine @Inject constructor(
                 outBytes >= original.length() -> {
                     temp.delete(); CompressOutcome.Skipped("Not smaller than the original")
                 }
-                outDuration != null && kotlin.math.abs(outDuration - details.durationMs) > DURATION_TOLERANCE_MS -> {
+                outDuration == null || kotlin.math.abs(outDuration - details.durationMs) > DURATION_TOLERANCE_MS -> {
                     temp.delete(); CompressOutcome.Failed("Duration mismatch")
                 }
                 else -> finish(original, temp, keepOriginalInSafeTrash)
@@ -206,27 +213,30 @@ class MediaCompressorEngine @Inject constructor(
     private suspend fun finish(original: File, temp: File, keepInTrash: Boolean): CompressOutcome {
         val originalBytes = original.length()
         val originalModified = original.lastModified()
+        val dir = original.parentFile!!
         val base = original.nameWithoutExtension
-        var inTrash = false
-        val target = if (keepInTrash) {
-            val moved = safeTrash.moveToSafeTrash(listOf(original)).single()
-            if (moved is TrashMoveResult.Moved) {
-                inTrash = true
-                scanner.applyRemoval(mapOf(original.path to originalBytes))
-                uniqueFile(original.parentFile!!, "$base.mp4")
-            } else {
-                uniqueFile(original.parentFile!!, "${base}_compressed.mp4")
-            }
-        } else {
-            uniqueFile(original.parentFile!!, "${base}_compressed.mp4")
-        }
+        // Save the new video under a visible name first. The original is only touched after that.
+        var target = uniqueFile(dir, "${base}_compressed.mp4")
         if (!temp.renameTo(target)) {
             temp.delete()
             return CompressOutcome.Failed("Could not save the compressed file")
         }
-        target.setLastModified(originalModified) // keeps the gallery's date order
+        val inTrash = keepInTrash && safeTrash.moveToSafeTrash(listOf(original)).single() is TrashMoveResult.Moved
+        if (inTrash) {
+            val final = uniqueFile(dir, "$base.mp4")
+            if (target.renameTo(final)) target = final
+        }
+        runCatching { target.setLastModified(originalModified) } // keeps the gallery's date order
         MediaScannerConnection.scanFile(context, arrayOf(target.path, original.path), null, null)
         return CompressOutcome.Done(target, originalBytes, target.length(), inTrash)
+    }
+
+    /** The file being written now; another compressor screen must not clean it up. */
+    @Volatile private var activeTemp: String? = null
+
+    /** Half-written files from a batch that was killed. They are ours and hidden, so nobody else removes them. */
+    suspend fun deleteLeftovers(folders: Collection<File>) = withContext(Dispatchers.IO) {
+        folders.forEach { dir -> dir.listFiles { f -> f.isFile && f.name.startsWith(TEMP_PREFIX) && f.path != activeTemp }?.forEach { it.delete() } }
     }
 
     // ------------------------------------------------------------------ Transformer
@@ -360,6 +370,7 @@ class MediaCompressorEngine @Inject constructor(
     }
 
     private companion object {
+        const val TEMP_PREFIX = ".sp_tmp_"
         const val PREVIEW_CLIP_MS = 2_000L
         const val FRAME_HEIGHT = 540
         const val DURATION_TOLERANCE_MS = 1_500L

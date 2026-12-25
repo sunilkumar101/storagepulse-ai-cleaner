@@ -147,14 +147,34 @@ fun VideoCompressorScreen(nav: CompressorNav, viewModel: CompressorViewModel = h
         onDispose { view.keepScreenOn = false }
     }
 
+    // Leaving stops the encoder, so ask first while a batch is running.
+    val running = state.batch is BatchState.Running
+    var leaveTo by androidx.compose.runtime.remember { mutableStateOf<(() -> Unit)?>(null) }
+    val leave: (() -> Unit) -> Unit = { go -> if (running) leaveTo = go else go() }
+    androidx.activity.compose.BackHandler(enabled = running) { leaveTo = nav.onBack }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        viewModel.recheckAccess()
+        onPauseOrDispose { }
+    }
+    leaveTo?.let { go ->
+        AlertDialog(
+            onDismissRequest = { leaveTo = null },
+            containerColor = SurfaceCard,
+            title = { Text(stringResource(R.string.cx_leave_title), color = TextPrimary) },
+            text = { Text(stringResource(R.string.cx_leave_body), color = TextSecondary) },
+            confirmButton = { TextButton(onClick = { leaveTo = null; viewModel.cancelBatch(); go() }) { Text(stringResource(R.string.cx_leave_stop), color = TextPrimary) } },
+            dismissButton = { TextButton(onClick = { leaveTo = null }) { Text(stringResource(R.string.cx_leave_stay), color = EmeraldLight) } },
+        )
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .background(ObsidianCanvas)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Header(onBack = nav.onBack)
-        CleanerSubNav(active = CleanerTab.COMPRESSOR, onSelect = nav.onTab)
+        Header(onBack = { leave(nav.onBack) })
+        CleanerSubNav(active = CleanerTab.COMPRESSOR, onSelect = { tab -> leave { nav.onTab(tab) } })
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier
@@ -166,7 +186,13 @@ fun VideoCompressorScreen(nav: CompressorNav, viewModel: CompressorViewModel = h
             ) {
                 when {
                     state.loading -> InfoCard(stringResource(R.string.cx_loading))
-                    state.queue.isEmpty() -> InfoCard(stringResource(R.string.cx_empty))
+                    state.queue.isEmpty() -> {
+                        InfoCard(stringResource(R.string.cx_empty))
+                        if (state.candidates.isNotEmpty()) Button(
+                            onClick = { editing = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLight, contentColor = OnEmeraldLight),
+                        ) { Text(stringResource(R.string.cx_edit_title)) }
+                    }
                     else -> {
                         ComparisonCard(state)
                         SizeCard(state, viewModel)
@@ -174,7 +200,16 @@ fun VideoCompressorScreen(nav: CompressorNav, viewModel: CompressorViewModel = h
                         TierCard(state, viewModel)
                         KeepToggle(state.keepInSafeTrash, viewModel::setKeepInSafeTrash)
                         QueueRow(state, onToggle = viewModel::toggleQueued, onEdit = { editing = true })
-                        if (state.needsFullAccess) InfoCard(stringResource(R.string.cx_needs_full))
+                        if (state.needsFullAccess) {
+                            InfoCard(stringResource(R.string.cx_needs_full))
+                            Button(
+                                onClick = {
+                                    com.storagepulse.cleaner.data.storage.StorageAccess.allFilesAccessIntents(context)
+                                        .any { runCatching { context.startActivity(it) }.isSuccess }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLight, contentColor = OnEmeraldLight),
+                            ) { Text(stringResource(R.string.so_allow)) }
+                        }
                         ActionArea(
                             state = state,
                             viewModel = viewModel,
@@ -401,6 +436,9 @@ private fun estimateTotal(state: CompressorUiState, vm: CompressorViewModel, tie
     }
 }
 
+private fun estimateLabel(state: CompressorUiState, vm: CompressorViewModel, tier: CompressionTier): String =
+    if (state.selected.isEmpty()) "—" else "~" + formatBytes(estimateTotal(state, vm, tier))
+
 @Composable
 private fun EncoderCard(state: CompressorUiState) {
     val speed = (state.preview as? PreviewState.Ready)?.result?.speedX
@@ -452,7 +490,7 @@ private fun TierCard(state: CompressorUiState, vm: CompressorViewModel) {
             title = stringResource(R.string.cx_tier_high),
             badge = null,
             sub = stringResource(R.string.cx_tier_high_sub),
-            value = "~" + formatBytes(estimateTotal(state, vm, CompressionTier.HIGH_FIDELITY)),
+            value = estimateLabel(state, vm, CompressionTier.HIGH_FIDELITY),
             caption = stringResource(R.string.cx_est_out),
             onClick = { vm.setTier(CompressionTier.HIGH_FIDELITY) },
         )
@@ -461,7 +499,7 @@ private fun TierCard(state: CompressorUiState, vm: CompressorViewModel) {
             title = stringResource(R.string.cx_tier_balanced),
             badge = stringResource(R.string.cx_tier_balanced_badge),
             sub = stringResource(R.string.cx_tier_balanced_sub),
-            value = "~" + formatBytes(estimateTotal(state, vm, CompressionTier.BALANCED_1080)),
+            value = estimateLabel(state, vm, CompressionTier.BALANCED_1080),
             caption = stringResource(R.string.cx_best),
             onClick = { vm.setTier(CompressionTier.BALANCED_1080) },
         )
@@ -470,7 +508,7 @@ private fun TierCard(state: CompressorUiState, vm: CompressorViewModel) {
             title = stringResource(R.string.cx_tier_compact),
             badge = null,
             sub = stringResource(R.string.cx_tier_compact_sub),
-            value = "~" + formatBytes(estimateTotal(state, vm, CompressionTier.COMPACT_720)),
+            value = estimateLabel(state, vm, CompressionTier.COMPACT_720),
             caption = stringResource(R.string.cx_light),
             onClick = { vm.setTier(CompressionTier.COMPACT_720) },
         )
@@ -649,7 +687,7 @@ private fun ActionArea(state: CompressorUiState, viewModel: CompressorViewModel,
             Icon(Icons.Outlined.Timer, null, tint = EmeraldLight, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                stringResource(R.string.cx_est_time, if (speed != null && speed > 0) formatDuration(totalSeconds / speed) else "—"),
+                stringResource(R.string.cx_est_time, if (count > 0 && speed != null && speed > 0) formatDuration(totalSeconds / speed) else "—"),
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )

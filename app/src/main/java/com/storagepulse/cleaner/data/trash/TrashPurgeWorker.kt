@@ -28,6 +28,7 @@ class TrashPurgeWorker(
     override suspend fun doWork(): Result {
         val trash = EntryPointAccessors.fromApplication(applicationContext, Deps::class.java).safeTrash()
         return try {
+            trash.adoptOrphans()
             trash.purgeExpired()
             Result.success()
         } catch (e: Exception) {

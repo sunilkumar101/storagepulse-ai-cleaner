@@ -22,7 +22,7 @@
 <main><div class="wrap">
   <span class="badge">Privacy Policy</span>
   <h1>Your files never leave your phone.</h1>
-  <p class="meta">EFFECTIVE DATE: 29 OCTOBER 2026 · APP: STORAGEPULSE AI · PACKAGE: com.storagepulse.cleaner</p>
+  <p class="meta">EFFECTIVE DATE: 25 DECEMBER 2026 · APP: STORAGEPULSE AI · PACKAGE: com.storagepulse.cleaner</p>
 
   <div class="card key">
     <p><strong>Short version.</strong> StoragePulse AI scans, maps, de-duplicates, compresses and encrypts your files
@@ -46,7 +46,7 @@
     <li><strong>Image fingerprints</strong>: a 64-bit perceptual hash (dHash), a sharpness score and, for files of identical size,
       a SHA-256 checksum. These are cached in the app's private database on your device so re-analysis is fast.</li>
     <li><strong>App usage and app sizes</strong> (only if you allow Usage Access): when each installed app was last opened and how much
-      storage it uses, to list apps you have not opened for 30+ days.</li>
+      storage it uses, to show app and system sizes on the storage map and to list apps you have not opened for 30+ days.</li>
     <li><strong>List of launchable installed apps</strong>, to show their sizes. We do not request <code>QUERY_ALL_PACKAGES</code>.</li>
   </ul>
   <p>All of this is processed <strong>locally, in device memory and app-private storage</strong>. None of it is sent off the device,
@@ -62,10 +62,10 @@
       replaces a video with its smaller copy. The Android media APIs cannot see documents, APKs, app media folders or folder sizes,
       so without this access the map would be incomplete. You can decline and use <strong>Scoped Mode</strong> (photos and videos only).
       Access can be revoked at any time in Android Settings.</td></tr>
-    <tr><td><code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, <code>READ_MEDIA_AUDIO</code>, <code>READ_MEDIA_VISUAL_USER_SELECTED</code></td>
+    <tr><td><code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, <code>READ_MEDIA_VISUAL_USER_SELECTED</code></td>
       <td>Scoped Mode on Android 13+: analyse only the media you allow.</td></tr>
     <tr><td><code>PACKAGE_USAGE_STATS</code> (Usage Access)</td>
-      <td>Optional. Reads when each app was last opened and its storage size, to show the "Unused Heavy Apps" list. Read on-device only.</td></tr>
+      <td>Optional. Reads the storage size of apps for the storage map and the app list, and when each app was last opened for the list of unused apps. Read on-device only.</td></tr>
     <tr><td><code>REQUEST_DELETE_PACKAGES</code></td>
       <td>Opens Android's own uninstall confirmation when you tap "Uninstall" on an unused app. The app never uninstalls anything by itself.</td></tr>
     <tr><td><code>USE_BIOMETRIC</code></td>

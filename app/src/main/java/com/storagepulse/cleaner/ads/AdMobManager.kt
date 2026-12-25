@@ -87,7 +87,16 @@ class AdMobManager @Inject constructor(
     }
 
     /** UMP consent first, then SDK init (background thread). Call from the activity, free users only. */
-    fun gatherConsent(activity: Activity) = consent.gather(activity) { if (consent.canRequestAds.value) initialize() }
+    fun gatherConsent(activity: Activity) {
+        // The process may have been started hours ago by a widget: count from the first screen.
+        if (!activityStarted) {
+            activityStarted = true
+            lastInterstitialAt = SystemClock.elapsedRealtime()
+        }
+        consent.gather(activity) { if (consent.canRequestAds.value) initialize() }
+    }
+
+    private var activityStarted = false
 
     fun showPrivacyOptions(activity: Activity) = consent.showPrivacyOptions(activity) { if (consent.canRequestAds.value) initialize() }
 
@@ -198,10 +207,8 @@ class AdMobManager @Inject constructor(
         if (!adsEnabled.value) return AdGateResult.EARNED
         preloadRewarded()
         val ready = rewarded ?: withTimeoutOrNull(waitMs) {
-            while (rewarded == null) {
-                if (!rewardedLoading) preloadRewarded()
-                delay(200)
-            }
+            // One request only: when it fails, the caller goes on without an ad.
+            while (rewarded == null && rewardedLoading) delay(200)
             rewarded
         } ?: return AdGateResult.UNAVAILABLE
 

@@ -47,7 +47,7 @@ class WeeklyClutterWorker(context: Context, params: WorkerParameters) : Coroutin
             ensureChannel(applicationContext)
             val ctx = applicationContext
             val tap = PendingIntent.getActivity(
-                ctx, 0, openRouteIntent(ctx, Routes.AI_CLEAN),
+                ctx, 0, openRouteIntent(ctx, Routes.CLUTTER),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notification = NotificationCompat.Builder(ctx, CHANNEL)

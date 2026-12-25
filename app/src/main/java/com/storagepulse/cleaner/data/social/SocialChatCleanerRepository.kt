@@ -164,7 +164,6 @@ class SocialChatCleanerRepository @Inject constructor(
     suspend fun moveToSafeTrash(files: List<SocialFile>): SocialCleanResult = withContext(Dispatchers.IO) {
         val results = safeTrash.moveToSafeTrash(files.map { File(it.path) })
         val moved = results.filterIsInstance<TrashMoveResult.Moved>()
-        scanner.applyRemoval(moved.associate { it.item.originalPath to it.item.sizeBytes })
         SocialCleanResult(moved.map { it.item.originalPath }.toSet(), moved.sumOf { it.item.sizeBytes }, moved.map { it.item.id }, results.size - moved.size)
     }
 

@@ -34,11 +34,17 @@ class ClutterCleaner @Inject constructor(
     ): CleanResult = withContext(Dispatchers.IO) {
         val safe = ArrayList<File>()
         val notIdentical = HashSet<String>()
+        /** Extra copy to the compared copy that stays, with its size and date at that moment. */
+        val keepers = HashMap<String, Triple<File, Long, Long>>()
         var skipped = 0
         items.forEachIndexed { index, item ->
             val file = File(item.path)
             val ok = when (item.kind) {
-                ClutterKind.DUPLICATE -> item.keeperPath?.let { identical(file, File(it)) } == true
+                ClutterKind.DUPLICATE -> item.keeperPath?.let { path ->
+                    val keeper = File(path)
+                    val seen = Triple(keeper, keeper.length(), keeper.lastModified())
+                    identical(file, keeper).also { if (it) keepers[file.path] = seen }
+                } == true
                 else -> file.isFile
             }
             if (ok) {
@@ -50,9 +56,13 @@ class ClutterCleaner @Inject constructor(
             onProgress(index + 1, items.size)
         }
 
-        val results = safeTrash.moveToSafeTrash(safe)
+        val results = safeTrash.moveToSafeTrash(safe) { file ->
+            // Comparing gigabytes takes a while: the copy that stays must still be there, unchanged.
+            keepers[file.path]?.let { (keeper, size, modified) ->
+                keeper.isFile && keeper.length() == size && keeper.lastModified() == modified
+            } ?: true
+        }
         val moved = results.filterIsInstance<TrashMoveResult.Moved>()
-        scanner.applyRemoval(moved.associate { it.item.originalPath to it.item.sizeBytes })
         scanner.forgetFalseDuplicates(notIdentical)
 
         CleanResult(

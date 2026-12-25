@@ -1,1 +1,1 @@
-Disk usage treemap, duplicate photo cleaner, H.265 video compressor & fast vault
+Storage analyzer: see what apps, system and files use. Remove duplicates safely

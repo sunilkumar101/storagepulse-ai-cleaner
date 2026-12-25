@@ -17,8 +17,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
@@ -28,9 +31,12 @@ enum class AppFilter { ALL, UNUSED_30D }
 
 sealed interface ToolsMessage {
     data class Restored(val n: Int) : ToolsMessage
-    data class Emptied(val n: Int, val bytes: Long) : ToolsMessage
+    data class Emptied(val n: Int, val bytes: Long, val failed: Int) : ToolsMessage
     data class Installers(val n: Int) : ToolsMessage
 }
+
+/** [present] = the file is reachable now (false e.g. while the SD card is out). */
+data class TrashRow(val item: TrashItemEntity, val present: Boolean)
 
 data class ToolsUiState(
     val tab: ToolsTab = ToolsTab.APPS,
@@ -44,6 +50,8 @@ data class ToolsUiState(
     val unused: List<AppSpace> get() = apps.filter { it.unusedDays() >= UNUSED_DAYS }
     val shownApps: List<AppSpace> get() = if (filter == AppFilter.UNUSED_30D) unused else apps
     val unusedBytes: Long get() = unused.sumOf { it.totalBytes }
+    /** Installers of apps that are already installed; all of them when there are none like that. */
+    val installersToMove: List<StaleInstaller> get() = installers.filter { it.alreadyInstalled }.ifEmpty { installers }
     val installerBytes: Long get() = installers.sumOf { it.sizeBytes }
 
     companion object { const val UNUSED_DAYS = 30L }
@@ -72,7 +80,10 @@ class SafeTrashAndAppsViewModel @Inject constructor(
     )
     val state: StateFlow<ToolsUiState> = _state.asStateFlow()
 
-    val trashItems: StateFlow<List<TrashItemEntity>> = trash.observeTrash().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val trashItems: StateFlow<List<TrashRow>> = trash.observeTrash()
+        .map { list -> list.map { TrashRow(it, File(it.quarantinePath).exists()) } }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val trashTotals: StateFlow<TrashTotals> = trash.observeTotals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TrashTotals(0, 0))
 
     private val _message = MutableStateFlow<ToolsMessage?>(null)
@@ -82,6 +93,7 @@ class SafeTrashAndAppsViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             val access = apps.hasUsageAccess()
+            trash.adoptOrphans()
             _state.update { it.copy(usageAccess = access, appsLoading = access && it.apps.isEmpty()) }
             val installers = apps.staleInstallers()
             val list = if (access) apps.apps() else emptyList()
@@ -97,9 +109,8 @@ class SafeTrashAndAppsViewModel @Inject constructor(
     fun uninstallIntent(pkg: String) = apps.uninstallIntent(pkg)
 
     fun trashInstallers() = work {
-        val list = _state.value.installers
+        val list = _state.value.installersToMove
         val moved = trash.moveToSafeTrash(list.map { File(it.path) }).filterIsInstance<TrashMoveResult.Moved>()
-        scanner.applyRemoval(moved.associate { it.item.originalPath to it.item.sizeBytes })
         val movedPaths = moved.map { it.item.originalPath }.toSet()
         _state.update { s -> s.copy(installers = s.installers.filterNot { it.path in movedPaths }) }
         _message.value = ToolsMessage.Installers(moved.size)
@@ -120,10 +131,9 @@ class SafeTrashAndAppsViewModel @Inject constructor(
 
     /** Permanent. The screen shows a red confirm dialog with count and size first. */
     fun emptyTrash() = work {
-        val bytes = trashTotals.value.bytes
-        val n = trash.emptyTrashPermanently()
+        val r = trash.emptyTrashPermanently()
         scanner.startScan(force = true)
-        _message.value = ToolsMessage.Emptied(n, bytes)
+        _message.value = ToolsMessage.Emptied(r.count, r.bytes, r.failed)
     }
 
     fun consumeMessage() { _message.value = null }

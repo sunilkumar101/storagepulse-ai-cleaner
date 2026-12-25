@@ -161,29 +161,53 @@ class GalleryRepository @Inject constructor(
     }
 
     /**
-     * Removes GPS location tags from JPEG photos in place (other EXIF such as date and
-     * orientation stays). Videos and non-JPEG files are skipped.
+     * Removes GPS location tags from JPEG photos (other EXIF such as date and orientation stays).
+     * Works on a copy that replaces the photo only after it was checked, so a full disk or a killed
+     * app cannot damage the original. Videos, non-JPEG files and photos without GPS are skipped.
      */
     suspend fun stripGps(paths: List<String>): GpsStripResult = withContext(Dispatchers.IO) {
         var stripped = 0
         var skipped = 0
+        // Copies left behind if the app was killed in the middle of an earlier run.
+        paths.mapNotNull { File(it).parentFile }.distinct().forEach { folder ->
+            folder.listFiles { f -> f.isFile && f.name.startsWith(".sp_gps_") }?.forEach { it.delete() }
+        }
         for (p in paths) {
             val lower = p.lowercase()
             if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg"))) {
                 skipped++
                 continue
             }
-            try {
-                val exif = ExifInterface(p)
-                GPS_TAGS.forEach { exif.setAttribute(it, null) }
-                exif.saveAttributes()
-                stripped++
-            } catch (e: Exception) {
-                skipped++
-            }
+            if (hasGps(p) && stripOne(File(p))) stripped++ else skipped++
         }
         if (stripped > 0) scanAndWait(context, paths)
         GpsStripResult(stripped, skipped)
+    }
+
+    private fun stripOne(photo: File): Boolean {
+        val temp = File(photo.parentFile, ".sp_gps_${System.nanoTime()}.jpg")
+        return try {
+            val modified = photo.lastModified()
+            photo.copyTo(temp)
+            val exif = ExifInterface(temp.path)
+            GPS_TAGS.forEach { exif.setAttribute(it, null) }
+            exif.saveAttributes()
+            val before = imageSize(photo)
+            val ok = before != null && imageSize(temp) == before && !hasGps(temp.path)
+            runCatching { temp.setLastModified(modified) } // keeps the gallery's date order
+            if (ok) java.io.RandomAccessFile(temp, "rw").use { it.fd.sync() } // on disk before it replaces the photo
+            ok && temp.renameTo(photo)
+        } catch (e: Exception) {
+            false
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun imageSize(file: File): Pair<Int, Int>? {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.path, o)
+        return if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
     }
 
     /** True if the JPEG carries a GPS position. */
@@ -224,8 +248,12 @@ class GalleryRepository @Inject constructor(
             var out = File(src.parentFile, "${src.nameWithoutExtension}_crop.jpg")
             var n = 2
             while (out.exists()) out = File(src.parentFile, "${src.nameWithoutExtension}_crop$n.jpg").also { n++ }
-            out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            val saved = runCatching { out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }.getOrDefault(false)
             bmp.recycle()
+            if (!saved) {
+                out.delete()
+                return@runCatching null
+            }
             scanAndWait(context, listOf(out.path))
             out
         }.getOrNull()

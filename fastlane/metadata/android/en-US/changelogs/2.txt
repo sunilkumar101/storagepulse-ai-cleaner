@@ -1,0 +1,9 @@
+• The storage map now covers the whole phone: apps, Android system, SD card and your files
+• New: Largest Files list with search and filters
+• New: review every file before cleaning
+• Open files and folders from the map
+• Apps, data and cache size for each app
+• Fixed: the video compressor closed the app on Android 11 and older
+• Compressed videos keep their recording date
+• Safer moves and restores
+• Clearer wording and many bug fixes

@@ -34,8 +34,8 @@ android {
         applicationId = "com.storagepulse.cleaner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -94,6 +94,12 @@ android {
         signingConfig = signingConfigs.getByName("debug")
         matchingFallbacks += "release"
         isDebuggable = false
+        // Runs on our own phone: never request real ads there (AdMob counts it as invalid traffic).
+        manifestPlaceholders["admobAppId"] = TEST_ADMOB_APP
+        buildConfigField("String", "ADMOB_BANNER_ID", "\"$TEST_BANNER\"")
+        buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"$TEST_INTERSTITIAL\"")
+        buildConfigField("String", "ADMOB_REWARDED_ID", "\"$TEST_REWARDED\"")
+        buildConfigField("String", "ADMOB_NATIVE_ID", "\"$TEST_NATIVE\"")
     }
 
     compileOptions {

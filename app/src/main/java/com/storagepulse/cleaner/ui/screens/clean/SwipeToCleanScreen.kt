@@ -133,13 +133,6 @@ fun SwipeToCleanScreen(nav: SwipeNav, viewModel: SwipeDeckViewModel = hiltViewMo
     val flyOut = with(density) { 900.dp.toPx() }
 
     val activity = androidx.activity.compose.LocalActivity.current
-    // Session end = deck finished or the user leaves; the VM decides if an interstitial fits.
-    LaunchedEffect(state.finished) { if (state.finished) activity?.let(viewModel::endSession) }
-    val leave: () -> Unit = {
-        activity?.let(viewModel::endSession)
-        nav.onBack()
-    }
-    androidx.activity.compose.BackHandler(onBack = leave)
 
     val current = state.current
     LaunchedEffect(current?.uri) {
@@ -151,9 +144,15 @@ fun SwipeToCleanScreen(nav: SwipeNav, viewModel: SwipeDeckViewModel = hiltViewMo
         is SwipeMessage.Trashed -> stringResource(R.string.sw_msg_trashed, m.name)
         is SwipeMessage.Failed -> stringResource(R.string.sw_msg_failed, m.reason)
         is SwipeMessage.Undone -> stringResource(R.string.sw_msg_undone, m.name)
+        SwipeMessage.NeedsFullAccess -> stringResource(R.string.ai_msg_full_access)
         null -> null
     }
     LaunchedEffect(message) {
+        if (message is SwipeMessage.Failed && current != null) {
+            // The file is still there: bring its card back.
+            offsetY.snapTo(0f)
+            deck.load(current.uri.toString())
+        }
         if (msgText != null) {
             snackbar.showSnackbar(msgText)
             viewModel.consumeMessage() // after showing, or the effect cancels itself
@@ -163,6 +162,10 @@ fun SwipeToCleanScreen(nav: SwipeNav, viewModel: SwipeDeckViewModel = hiltViewMo
     /** Animate the card off-screen, then commit the decision. */
     fun decide(direction: Fling) {
         if (state.busy || current == null) return
+        if (direction == Fling.UP && !viewModel.canMoveFiles()) {
+            scope.launch { offsetY.animateTo(0f, spring()) }
+            return
+        }
         scope.launch {
             val target = if (direction == Fling.UP) -flyOut else flyOut
             offsetY.animateTo(target, tween(220))
@@ -182,7 +185,7 @@ fun SwipeToCleanScreen(nav: SwipeNav, viewModel: SwipeDeckViewModel = hiltViewMo
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Column(Modifier.fillMaxSize()) {
-            SwipeHeader(onBack = leave)
+            SwipeHeader(onBack = nav.onBack)
             CleanerSubNav(
                 active = CleanerTab.SWIPE_DECK,
                 onSelect = { tab ->
@@ -202,7 +205,7 @@ fun SwipeToCleanScreen(nav: SwipeNav, viewModel: SwipeDeckViewModel = hiltViewMo
                     when {
                         state.loading -> CenterNote(stringResource(R.string.sw_loading), progress = true)
                         state.items.isEmpty() -> CenterNote(stringResource(R.string.sw_empty_title) + "\n" + stringResource(R.string.sw_empty_body))
-                        state.finished -> FinishedCard(state, onRestart = viewModel::restart, onUndo = viewModel::undo)
+                        state.finished -> FinishedCard(state, onRestart = { activity?.let(viewModel::endSession); viewModel.restart() }, onUndo = viewModel::undo)
                         current != null -> {
                             ProgressRow(state, onUndo = viewModel::undo)
                             Box(

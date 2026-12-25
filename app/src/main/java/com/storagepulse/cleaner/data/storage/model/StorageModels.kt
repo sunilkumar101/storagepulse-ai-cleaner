@@ -13,9 +13,27 @@ enum class StorageCategory(val colorArgb: Long) {
 data class VolumeStats(
     val totalBytes: Long,
     val freeBytes: Long,
+    /**
+     * Really empty space right now. Android's own "free" ([freeBytes]) also counts app cache it can
+     * clear by itself, so it is larger.
+     */
+    val emptyBytes: Long = freeBytes,
 ) {
+    /** Used including clearable cache: what the storage map has to add up to. */
+    val occupiedBytes: Long get() = (totalBytes - emptyBytes).coerceAtLeast(0)
+    val clearableBytes: Long get() = (freeBytes - emptyBytes).coerceAtLeast(0)
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
     val usedFraction: Float get() = if (totalBytes > 0) usedBytes.toFloat() / totalBytes else 0f
+}
+
+/** What a block on the map stands for. Only [FILES], [INTERNAL] and [SD_CARD] have a real path. */
+enum class NodeKind {
+    FILES, INTERNAL, SD_CARD,
+    DEVICE, APPS, APP, APP_PART, TRASH, SYSTEM,
+    /** Apps and system together: app sizes are unknown until Usage Access is allowed. */
+    APPS_LOCKED;
+
+    val hasRealPath: Boolean get() = this == FILES || this == INTERNAL || this == SD_CARD
 }
 
 /**
@@ -32,11 +50,39 @@ data class StorageNode(
     val category: StorageCategory?,
     val lastModified: Long,
     val children: List<StorageNode> = emptyList(),
+    val kind: NodeKind = NodeKind.FILES,
+    val packageName: String? = null,
 ) {
     companion object {
         const val FILE_NODE_MIN_BYTES = 1_000_000L
     }
 }
+
+/** One installed app. [dataBytes] does not include [cacheBytes]. */
+data class AppFootprint(
+    val packageName: String,
+    val label: String,
+    val codeBytes: Long,
+    val dataBytes: Long,
+    val cacheBytes: Long,
+) {
+    val totalBytes: Long get() = codeBytes + dataBytes + cacheBytes
+}
+
+/** [otherBytes] = services and apps without a launcher icon, which cannot be named. */
+data class AppFootprints(val apps: List<AppFootprint>, val otherBytes: Long) {
+    val totalBytes: Long get() = apps.sumOf { it.totalBytes } + otherBytes
+}
+
+/** Everything the device map is built from. [apps] is null without Usage Access. */
+data class DeviceParts(
+    val internal: StorageNode,
+    val sdCards: List<StorageNode>,
+    val apps: AppFootprints?,
+    val internalTrashBytes: Long,
+    val cardTrashBytes: Long,
+    val trashFiles: Int,
+)
 
 data class FileRef(
     val path: String,
@@ -114,7 +160,9 @@ enum class ScanMode { FULL_DISK, MEDIA_ONLY }
 data class StorageSnapshot(
     val volume: VolumeStats,
     val categoryBytes: Map<StorageCategory, Long>,
+    /** The whole device (see DeviceTree); null in Scoped Mode. */
     val root: StorageNode?,
+    val parts: DeviceParts?,
     val cleanup: CleanupBreakdown,
     /** Every clutter file found (feeds Safe to Clean, Treemap purge, AI Clean). */
     val clutter: List<ClutterFile>,

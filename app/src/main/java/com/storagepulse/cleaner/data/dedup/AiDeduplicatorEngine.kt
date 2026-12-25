@@ -50,6 +50,11 @@ class AiDeduplicatorEngine @Inject constructor(
     val state: StateFlow<DedupState> = _state.asStateFlow()
     private var job: Job? = null
 
+    init {
+        // Any feature may move a photo away: a group must never rely on a copy that is gone.
+        scope.launch { com.storagepulse.cleaner.data.storage.FileEvents.removed.collect { remove(it.files.keys) } }
+    }
+
     fun analyze(force: Boolean = false) {
         if (job?.isActive == true) return
         if (!force && _state.value is DedupState.Ready) return
@@ -58,7 +63,8 @@ class AiDeduplicatorEngine @Inject constructor(
             _state.value = try {
                 val result = run()
                 Log.i(TAG, "Analyzed ${result.analyzedImages} images, ${result.clusters.size} clusters in ${result.durationMs} ms")
-                DedupState.Ready(result)
+                finish(result)
+                return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -68,9 +74,25 @@ class AiDeduplicatorEngine @Inject constructor(
         }
     }
 
+    private val removedMeanwhile = HashSet<String>()
+
+    /** Publishes a result without the files that left while it was being made. */
+    @Synchronized
+    private fun finish(result: DedupResult) {
+        _state.value = DedupState.Ready(result)
+        val gone = removedMeanwhile.filterNotTo(HashSet()) { java.io.File(it).exists() }
+        removedMeanwhile.clear()
+        if (gone.isNotEmpty()) remove(gone)
+    }
+
     /** Files left (moved to Safe Trash): drop them from every cluster without re-analysing. */
-    fun remove(paths: Set<String>) {
-        val ready = _state.value as? DedupState.Ready ?: return
+    @Synchronized
+    private fun remove(paths: Set<String>) {
+        val ready = _state.value as? DedupState.Ready
+        if (ready == null) {
+            removedMeanwhile += paths
+            return
+        }
         val clusters = ready.result.clusters.mapNotNull { c ->
             val items = c.items.filterNot { it.path in paths }
             val keeper = c.keeper?.takeUnless { it.path in paths }
@@ -78,6 +100,11 @@ class AiDeduplicatorEngine @Inject constructor(
             when {
                 items.isEmpty() -> null
                 needsPair && items.size < 2 -> null
+                // The kept photo left: protect another one, so a whole group is never pre-selected.
+                needsPair && keeper == null -> {
+                    val next = items.firstOrNull { it.path !in c.suggested } ?: items.first()
+                    c.copy(items = items, keeper = next, suggested = c.suggested - paths - next.path)
+                }
                 else -> c.copy(items = items, keeper = keeper, suggested = c.suggested - paths)
             }
         }
@@ -126,16 +153,16 @@ class AiDeduplicatorEngine @Inject constructor(
                 if (fp.sha256 != null) fp else gate.withPermit { sha256(fp.path)?.let { fp.copy(sha256 = it) } ?: fp }
             }
         }.awaitAll()
+        val hashedFresh = HashMap<String, MediaFingerprintEntity>()
         hashed.forEach { fp ->
             if (fp.sha256 != null && prints[fp.path]?.sha256 == null) {
                 prints[fp.path] = fp
-                fresh.removeAll { it.path == fp.path }
-                fresh += fp
+                hashedFresh[fp.path] = fp
             }
         }
 
         withContext(Dispatchers.IO) {
-            fresh.chunked(500).forEach { dao.upsert(it) }
+            (fresh.filter { it.path !in hashedFresh } + hashedFresh.values).chunked(500).forEach { dao.upsert(it) }
             val gone = cache.keys - prints.keys
             if (gone.isNotEmpty()) gone.chunked(500).forEach { dao.delete(it) }
         }
@@ -163,10 +190,12 @@ class AiDeduplicatorEngine @Inject constructor(
     private fun buildClusters(items: List<MediaItem>, prints: Map<String, MediaFingerprintEntity>): List<MediaCluster> {
         val out = ArrayList<MediaCluster>()
         val used = HashSet<String>()
+        val exactKeepers = HashSet<String>()
 
         // 1) Exact duplicates: same size + same SHA-256.
         items.filter { prints[it.path]?.sha256 != null }
-            .groupBy { it.sizeBytes to prints.getValue(it.path).sha256 }
+            // Per volume: a copy on the SD card may be the user's backup.
+            .groupBy { Triple(volumeOf(it.path), it.sizeBytes, prints.getValue(it.path).sha256) }
             .values.filter { it.size >= 2 }
             .forEach { group ->
                 val keeper = group.sortedWith(exactKeeperOrder).first()
@@ -179,11 +208,12 @@ class AiDeduplicatorEngine @Inject constructor(
                     matchPercent = 100.0,
                 )
                 group.filter { it !== keeper }.forEach { used += it.path }
+                exactKeepers += keeper.path
             }
 
         // 2) Similar burst shots: same folder, taken within the window, dHash distance ≤ limit.
         val candidates = items
-            .filter { it.path !in used && (prints[it.path]?.complexity ?: 0.0) >= MIN_COMPLEXITY }
+            .filter { it.path !in used && !it.path.contains("screenshot", ignoreCase = true) && (prints[it.path]?.complexity ?: 0.0) >= MIN_COMPLEXITY }
             .sortedBy { it.dateTaken }
         val parent = IntArray(candidates.size) { it }
         fun find(i: Int): Int { var x = i; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
@@ -209,7 +239,13 @@ class AiDeduplicatorEngine @Inject constructor(
                 type = ClusterType.SIMILAR_BURST,
                 items = listOf(keeper) + others.sortedBy { it.dateTaken },
                 keeper = keeper,
-                suggested = others.map { it.path }.toSet(),
+                // Pre-select only near-identical shots taken seconds apart; the rest is shown for review.
+                // The kept copy of an exact group is never suggested here, or both copies could go.
+                suggested = others.filter {
+                    it.path !in exactKeepers &&
+                        ImageSignals.hamming(keeper.dHash, it.dHash) <= SUGGEST_HAMMING &&
+                        kotlin.math.abs(it.dateTaken - keeper.dateTaken) <= SUGGEST_WINDOW_MS
+                }.map { it.path }.toSet(),
                 matchPercent = others.map { 100.0 * (64 - ImageSignals.hamming(keeper.dHash, it.dHash)) / 64 }.average(),
             )
             group.forEach { used += it.path }
@@ -222,7 +258,7 @@ class AiDeduplicatorEngine @Inject constructor(
                 it.sharpness < BLUR_SCORE_THRESHOLD && (it.megapixels == 0.0 || it.megapixels >= 1.0)
         }.sortedBy { it.sharpness }
         if (blurry.isNotEmpty()) {
-            out += MediaCluster("blurry", ClusterType.BLURRY, blurry, null, blurry.map { it.path }.toSet(), 0.0)
+            out += MediaCluster("blurry", ClusterType.BLURRY, blurry, null, blurry.map { it.path }.filterNot { it in exactKeepers }.toSet(), 0.0)
             blurry.forEach { used += it.path }
         }
 
@@ -257,6 +293,9 @@ class AiDeduplicatorEngine @Inject constructor(
             )
         }
     }
+
+    private fun volumeOf(path: String): String =
+        path.split('/').take(if (path.startsWith("/storage/emulated/")) 4 else 3).joinToString("/")
 
     /** For bit-identical copies keep the camera/gallery copy, then the oldest. */
     private val exactKeeperOrder = compareBy<MediaItem>(
@@ -436,6 +475,8 @@ class AiDeduplicatorEngine @Inject constructor(
         const val MIN_BYTES = 10_000L
         const val BURST_WINDOW_MS = 120_000L
         const val MAX_HAMMING = 10
+        const val SUGGEST_HAMMING = 6
+        const val SUGGEST_WINDOW_MS = 15_000L
         const val MIN_COMPLEXITY = 25.0
         const val OLD_SCREENSHOT_DAYS = 30L
     }

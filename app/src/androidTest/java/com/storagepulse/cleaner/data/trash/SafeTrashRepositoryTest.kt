@@ -84,6 +84,28 @@ class SafeTrashRepositoryTest {
     }
 
     @Test
+    fun longEmojiName_canBeRestored() = runBlocking {
+        // 45 of the last 50 characters are emoji halves, so a plain cut would split one.
+        val emoji = File(testFile.parentFile, "SPTEST_" + "\uD83D\uDE00".repeat(40) + "a.txt")
+        emoji.writeText("emoji")
+        try {
+            val moved = repo.moveToSafeTrash(listOf(emoji)).single() as TrashMoveResult.Moved
+            assertFalse(emoji.exists())
+            assertTrue(repo.restoreFromTrash(moved.item.id) is TrashRestoreResult.Restored)
+            assertEquals("emoji", emoji.readText())
+        } finally {
+            emoji.delete()
+        }
+    }
+
+    @Test
+    fun fileStays_whenTheKeptCopyChanged() = runBlocking {
+        assertTrue(repo.moveToSafeTrash(listOf(testFile)) { false }.single() is TrashMoveResult.Failed)
+        assertTrue(testFile.exists())
+        assertEquals(0, repo.observeTotals().first().count)
+    }
+
+    @Test
     fun restore_whenOriginalNameIsTaken_keepsBothFiles() = runBlocking {
         val moved = repo.moveToSafeTrash(listOf(testFile)).single() as TrashMoveResult.Moved
         testFile.writeText("a new file with the same name")

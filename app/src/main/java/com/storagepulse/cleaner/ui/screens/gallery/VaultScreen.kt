@@ -105,8 +105,13 @@ class VaultViewModel @Inject constructor(
     val unlocked: StateFlow<Boolean> = _unlocked.asStateFlow()
     private val _selected = MutableStateFlow<Set<Long>>(emptySet())
     val selected: StateFlow<Set<Long>> = _selected.asStateFlow()
-    private val _restored = MutableStateFlow<Int?>(null)
-    val restored: StateFlow<Int?> = _restored.asStateFlow()
+    /** Restored and failed items. */
+    private val _restored = MutableStateFlow<Pair<Int, Int>?>(null)
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    val restored: StateFlow<Pair<Int, Int>?> = _restored.asStateFlow()
+
+    init { viewModelScope.launch { runCatching { vault.deleteLeftovers() } } }
 
     fun onAuthenticated() { session.unlock(); _unlocked.value = true }
     /** Leaving the screen locks the vault again (thumbnails are only ever in memory). */
@@ -115,11 +120,17 @@ class VaultViewModel @Inject constructor(
 
     fun restoreSelected() {
         val ids = _selected.value.toList()
-        if (ids.isEmpty() || !session.isUnlocked) return
+        if (ids.isEmpty() || _busy.value) return
+        if (!session.isUnlocked) {
+            _unlocked.value = false // the unlock window ended: ask for the fingerprint again
+            return
+        }
+        _busy.value = true
         viewModelScope.launch {
             val n = ids.count { vault.restore(it) != null }
+            _busy.value = false
             _selected.value = emptySet()
-            _restored.value = n
+            _restored.value = n to ids.size - n
         }
     }
 
@@ -137,13 +148,19 @@ fun VaultScreen(onBack: () -> Unit, viewModel: VaultViewModel = hiltViewModel())
     val unlocked by viewModel.unlocked.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val restored by viewModel.restored.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.lockNow() }
-    val restoredText = restored?.let { androidx.compose.ui.res.pluralStringResource(R.plurals.vault_restore_done, it, it) }
+    val restoredText = restored?.let { (done, failed) ->
+        listOfNotNull(
+            if (done > 0) androidx.compose.ui.res.pluralStringResource(R.plurals.vault_restore_done, done, done) else null,
+            if (failed > 0) stringResource(R.string.vault_restore_failed, failed) else null,
+        ).joinToString(" ")
+    }
     LaunchedEffect(restored) {
         if (restoredText != null) {
             snackbar.showSnackbar(restoredText)
@@ -175,7 +192,8 @@ fun VaultScreen(onBack: () -> Unit, viewModel: VaultViewModel = hiltViewModel())
                     IconButton(onClick = viewModel::lockNow) { Icon(Icons.Outlined.Lock, stringResource(R.string.vault_lock_now), tint = TextPrimary) }
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = SurfaceStroke)
+            if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth(), color = EmeraldLight, trackColor = SurfaceStroke)
+            else HorizontalDivider(thickness = 1.dp, color = SurfaceStroke)
             if (!unlocked) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp).obsidianCard().padding(20.dp),

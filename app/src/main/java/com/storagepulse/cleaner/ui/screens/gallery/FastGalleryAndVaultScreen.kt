@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -135,6 +136,7 @@ fun FastGalleryAndVaultScreen(
     val searchFocus = remember { FocusRequester() }
     var confirmGps by rememberSaveable { mutableStateOf(false) }
     var confirmVault by rememberSaveable { mutableStateOf(false) }
+    var confirmTrash by rememberSaveable { mutableStateOf(false) }
     var cropTarget by remember { mutableStateOf<MediaEntry?>(null) }
 
     BackHandler(enabled = state.openFolder != null || state.selected.isNotEmpty()) {
@@ -147,6 +149,9 @@ fun FastGalleryAndVaultScreen(
         GalleryMessage.CoverSet -> stringResource(R.string.ga_cover_done)
         is GalleryMessage.Cropped -> stringResource(R.string.ga_crop_done, m.name)
         GalleryMessage.CropFailed -> stringResource(R.string.ga_crop_failed)
+        is GalleryMessage.Trashed -> if (m.files == 0) stringResource(R.string.purge_failed)
+            else androidx.compose.ui.res.pluralStringResource(R.plurals.purge_done, m.files, formatCount(m.files), formatBytes(m.bytes))
+        GalleryMessage.NeedsFullAccess -> stringResource(R.string.ai_msg_full_access)
         null -> null
     }
     LaunchedEffect(message) {
@@ -200,7 +205,16 @@ fun FastGalleryAndVaultScreen(
                 }
                 if (state.showsMedia) {
                     items(state.media, key = { it.path }) { e ->
-                        MediaTile(e, e.path in state.selected, onToggle = { viewModel.toggle(e.path) })
+                        MediaTile(
+                            e,
+                            e.path in state.selected,
+                            // While selecting, a tap adds to the selection; otherwise it opens the file.
+                            onTap = {
+                                if (state.selected.isNotEmpty()) viewModel.toggle(e.path)
+                                else com.storagepulse.cleaner.ui.screens.treemap.FileOpener.open(context, java.io.File(e.path))
+                            },
+                            onToggle = { viewModel.toggle(e.path) },
+                        )
                     }
                     if (!state.loading && state.media.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.ga_empty), color = TextSecondary) }
@@ -222,6 +236,7 @@ fun FastGalleryAndVaultScreen(
             onCover = viewModel::setCover,
             onGps = { confirmGps = true },
             onVault = { confirmVault = true },
+            onTrash = { confirmTrash = true },
             onCrop = { state.selectedEntries.singleOrNull()?.let { cropTarget = it } },
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
         )
@@ -241,6 +256,25 @@ fun FastGalleryAndVaultScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmGps = false }) { Text(stringResource(R.string.ga_cancel), color = TextPrimary) } },
+        )
+    }
+    if (confirmTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmTrash = false },
+            containerColor = SurfaceCard,
+            title = { Text(stringResource(R.string.purge_title, formatBytes(state.selectedEntries.sumOf { it.sizeBytes })), color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(androidx.compose.ui.res.pluralStringResource(R.plurals.so_items, state.selected.size, formatCount(state.selected.size)), color = TextPrimary)
+                    Text(stringResource(R.string.purge_file_note), color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { confirmTrash = false; viewModel.trashSelected() }, colors = ButtonDefaults.buttonColors(containerColor = DestructiveRed, contentColor = OnDestructive)) {
+                    Text(stringResource(R.string.purge_confirm))
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmTrash = false }) { Text(stringResource(R.string.ga_cancel), color = TextPrimary) } },
         )
     }
     if (confirmVault) {
@@ -426,7 +460,8 @@ private fun SectionHeader(state: GalleryUiState, onBack: () -> Unit, onClear: ()
         }
         val title = when {
             state.openFolder != null -> state.folders.firstOrNull { it.path == state.openFolder }?.name ?: state.openFolder.substringAfterLast('/')
-            state.showsMedia -> stringResource(R.string.ga_mode_dcim)
+            state.mode == GalleryMode.DCIM -> stringResource(R.string.ga_mode_dcim)
+            state.showsMedia -> stringResource(R.string.ga_results)
             else -> stringResource(R.string.ga_folders_title)
         }
         Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -442,7 +477,7 @@ private fun SectionHeader(state: GalleryUiState, onBack: () -> Unit, onClear: ()
                     GallerySort.NAME -> R.string.ga_sort_name
                 },
             )
-            Text(stringResource(R.string.ga_sorted_by, sortLabel), style = Telemetry.sm, color = TextSecondary)
+            Text(if (state.sort == GallerySort.NAME) stringResource(R.string.ga_sorted_name) else stringResource(R.string.ga_sorted_by, sortLabel), style = Telemetry.sm, color = TextSecondary)
         }
     }
 }
@@ -498,13 +533,13 @@ private fun FolderCard(f: MediaFolder, onOpen: () -> Unit, onCleanOld: () -> Uni
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaTile(e: MediaEntry, selected: Boolean, onToggle: () -> Unit) {
+private fun MediaTile(e: MediaEntry, selected: Boolean, onTap: () -> Unit, onToggle: () -> Unit) {
     Box(
         Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(6.dp))
             .background(SurfaceRaised)
-            .combinedClickable(onClick = onToggle, onLongClick = onToggle),
+            .combinedClickable(onClick = onTap, onLongClick = onToggle),
     ) {
         AsyncImage(model = e.uri, contentDescription = e.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         if (e.isVideo) Icon(Icons.Outlined.PlayCircle, null, tint = TextPrimary, modifier = Modifier.align(Alignment.Center).size(28.dp))
@@ -524,6 +559,7 @@ private fun QuickActionPill(
     onCover: () -> Unit,
     onGps: () -> Unit,
     onVault: () -> Unit,
+    onTrash: () -> Unit,
     onCrop: () -> Unit,
     modifier: Modifier,
 ) {
@@ -540,7 +576,8 @@ private fun QuickActionPill(
         PillIcon(Icons.Outlined.Search, stringResource(R.string.ga_action_search), true, onSearch)
         PillIcon(Icons.Outlined.Image, stringResource(R.string.ga_action_cover), single != null && !state.busy, onCover)
         PillIcon(Icons.Outlined.Crop, stringResource(R.string.ga_action_crop), single != null && !single.isVideo && !state.busy, onCrop)
-        PillText(Icons.Outlined.LocationOff, stringResource(R.string.ga_action_gps), anyPhoto && !state.busy, EmeraldLight, onGps)
+        PillIcon(Icons.Outlined.LocationOff, stringResource(R.string.ga_action_gps), anyPhoto && !state.busy, onGps)
+        PillIcon(Icons.Outlined.Delete, stringResource(R.string.purge_confirm), sel.isNotEmpty() && !state.busy, onTrash)
         PillText(Icons.Outlined.Shield, stringResource(R.string.ga_action_vault), sel.isNotEmpty() && !state.busy, IndigoLight, onVault)
     }
 }

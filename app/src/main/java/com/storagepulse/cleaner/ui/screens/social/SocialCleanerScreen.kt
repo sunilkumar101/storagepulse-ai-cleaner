@@ -147,6 +147,8 @@ fun SocialCleanerScreen(nav: SocialNav, viewModel: SocialCleanerViewModel = hilt
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var confirm by rememberSaveable { mutableStateOf(false) }
+    /** Set = only this group's selected files; null = everything selected. */
+    var confirmOnly by rememberSaveable { mutableStateOf<SocialCategory?>(null) }
     var review by remember { mutableStateOf<SocialCategory?>(null) }
     val audio = rememberAudioPreview()
 
@@ -217,7 +219,7 @@ fun SocialCleanerScreen(nav: SocialNav, viewModel: SocialCleanerViewModel = hilt
                                             audio = audio,
                                             onToggleAll = { all -> viewModel.setCategory(c, all) },
                                             onToggle = viewModel::toggle,
-                                            onClean = { viewModel.cleanCategory(c) },
+                                            onClean = { confirmOnly = c; confirm = true },
                                             onReview = { review = c },
                                         )
                                     }
@@ -229,21 +231,26 @@ fun SocialCleanerScreen(nav: SocialNav, viewModel: SocialCleanerViewModel = hilt
             }
         }
         if (!state.needsFullAccess && !state.loading) {
-            BottomBar(state, onClean = { confirm = true }, modifier = Modifier.align(Alignment.BottomCenter))
+            BottomBar(state, onClean = { confirmOnly = null; confirm = true }, modifier = Modifier.align(Alignment.BottomCenter))
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp, start = 12.dp, end = 12.dp))
     }
 
     if (confirm) {
-        val files = state.selectedVisible
+        val files = state.selectedVisible.filter { confirmOnly == null || it.category == confirmOnly }
         AlertDialog(
             onDismissRequest = { confirm = false },
             containerColor = SurfaceCard,
             title = { Text(stringResource(R.string.so_confirm_title, formatBytes(files.sumOf { it.sizeBytes })), color = TextPrimary) },
-            text = { Text(pluralStringResource(R.plurals.so_confirm_body, files.size, formatCount(files.size)), color = TextSecondary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(pluralStringResource(R.plurals.so_confirm_body, files.size, formatCount(files.size)), color = TextSecondary)
+                    if (files.any { it.category == SocialCategory.SENT }) Text(stringResource(R.string.rv_sent_body), color = TextPrimary)
+                }
+            },
             confirmButton = {
                 Button(
-                    onClick = { confirm = false; audio.stop(); viewModel.cleanSelected() },
+                    onClick = { confirm = false; audio.stop(); confirmOnly?.let(viewModel::cleanCategory) ?: viewModel.cleanSelected() },
                     colors = ButtonDefaults.buttonColors(containerColor = DestructiveRed, contentColor = OnDestructive),
                 ) { Text(stringResource(R.string.so_confirm)) }
             },

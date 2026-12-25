@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,6 +105,9 @@ import java.io.File
 /** Where each dashboard control leads. */
 data class DashboardActions(
     val onReviewAndClean: () -> Unit,
+    val onOpenAiClean: () -> Unit,
+    val onOpenLargestFiles: () -> Unit,
+    val onOpenApps: () -> Unit,
     val onOpenTreemap: () -> Unit,
     val onOpenSwipeDeck: () -> Unit,
     val onOpenCompressor: () -> Unit,
@@ -145,11 +150,11 @@ fun MainStorageCommandCenterScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 HeroTelemetryCard(volume = state.volume, snapshot = snapshot)
-                SafeToCleanCard(scan = state.scan, onReview = actions.onReviewAndClean)
+                SafeToCleanCard(scan = state.scan, onReview = actions.onReviewAndClean, onRetry = viewModel::rescan)
                 HeavyweightsSection(
                     scan = state.scan,
                     onVideo = actions.onOpenSwipeDeck,
-                    onBurst = actions.onReviewAndClean,
+                    onBurst = actions.onOpenAiClean,
                 )
                 TacticalGrid(snapshot = snapshot, heavyVideos = state.heavyVideos, actions = actions)
                 Spacer(Modifier.height(8.dp))
@@ -265,8 +270,8 @@ private fun HeroTelemetryCard(volume: VolumeStats, snapshot: StorageSnapshot?) {
         CategoryLegend(
             bytes = bytes,
             ready = snapshot != null,
-            // Scoped Mode cannot see app sizes; show "—" instead of a misleading 0 B.
-            unknown = if (snapshot?.mode == ScanMode.MEDIA_ONLY) setOf(StorageCategory.APPS) else emptySet(),
+            // App sizes need Usage Access; show "—" instead of a misleading 0 B.
+            unknown = if (snapshot != null && snapshot.parts?.apps == null) setOf(StorageCategory.APPS) else emptySet(),
         )
 
         if (snapshot?.mode == ScanMode.MEDIA_ONLY) {
@@ -368,7 +373,8 @@ private fun LegendItem(@StringRes label: Int, color: Color, value: String, modif
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit) {
+private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit, onRetry: () -> Unit) {
+    val failed = scan is ScanState.Failed
     val cleanup: CleanupBreakdown? = (scan as? ScanState.Done)?.snapshot?.cleanup
     val total = cleanup?.totalBytes ?: 0L
 
@@ -400,7 +406,7 @@ private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit) {
                     text = if (cleanup != null) {
                         stringResource(R.string.clean_title, formatBytes(total))
                     } else {
-                        stringResource(R.string.clean_title_scanning)
+                        stringResource(if (failed) R.string.clean_title_failed else R.string.clean_title_scanning)
                     },
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextPrimary,
@@ -413,7 +419,7 @@ private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit) {
             }
             Spacer(Modifier.size(8.dp))
             TelemetryBadge(
-                text = stringResource(if (cleanup != null) R.string.clean_ready else R.string.clean_scanning),
+                text = stringResource(if (cleanup != null) R.string.clean_ready else if (failed) R.string.clean_failed else R.string.clean_scanning),
                 color = if (cleanup != null) EmeraldLight else AmberLight,
             )
         }
@@ -441,8 +447,8 @@ private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit) {
 
         val scanningFiles = (scan as? ScanState.Scanning)?.filesSeen
         Button(
-            onClick = onReview,
-            enabled = cleanup != null && total > 0,
+            onClick = if (failed) onRetry else onReview,
+            enabled = failed || (cleanup != null && total > 0),
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
@@ -456,6 +462,7 @@ private fun SafeToCleanCard(scan: ScanState, onReview: () -> Unit) {
                 text = when {
                     cleanup != null && total > 0 -> stringResource(R.string.clean_cta, formatBytes(total))
                     cleanup != null -> stringResource(R.string.clean_cta_nothing)
+                    failed -> stringResource(R.string.clean_retry)
                     else -> stringResource(R.string.clean_cta_scanning, formatCount(scanningFiles ?: 0))
                 },
                 style = MaterialTheme.typography.labelLarge,
@@ -649,6 +656,28 @@ private fun TacticalGrid(snapshot: StorageSnapshot?, heavyVideos: Int?, actions:
                 badge = heavyVideos?.let { androidx.compose.ui.res.pluralStringResource(R.plurals.diag_swipe_badge, it, it) },
                 badgeColor = VideoRose,
                 onClick = actions.onOpenSwipeDeck,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DiagnosticTile(
+                icon = Icons.Outlined.Storage,
+                iconTint = IndigoLight,
+                title = stringResource(R.string.lf_title),
+                subtitle = stringResource(R.string.diag_largest_sub),
+                badge = null,
+                badgeColor = IndigoLight,
+                onClick = actions.onOpenLargestFiles,
+                modifier = Modifier.weight(1f),
+            )
+            DiagnosticTile(
+                icon = Icons.Outlined.Apps,
+                iconTint = AppsCyan,
+                title = stringResource(R.string.diag_apps),
+                subtitle = stringResource(R.string.diag_apps_sub),
+                badge = null,
+                badgeColor = AppsCyan,
+                onClick = actions.onOpenApps,
                 modifier = Modifier.weight(1f),
             )
         }
