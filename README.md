@@ -2,6 +2,7 @@
 
 Disk usage treemap, AI duplicate photo cleaner, H.265 video compressor and biometric vault for Android. All file processing happens on the device.
 
+- **Google Play:** https://play.google.com/store/apps/details?id=com.storagepulse.cleaner
 - **Package:** `com.storagepulse.cleaner` · minSdk 26 · targetSdk 36 (Android 16) · 16 KB page-size ready
 - **Stack:** Kotlin, Jetpack Compose Material 3, Jetpack Glance widgets, Hilt, Room, WorkManager, Media3 Transformer, Google Play Billing 8, Google Mobile Ads + UMP
 - **Privacy Policy:** https://sunilkumar101.github.io/storagepulse-ai-cleaner/privacy-policy.html
